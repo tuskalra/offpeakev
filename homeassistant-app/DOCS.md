@@ -11,12 +11,13 @@ You need a charger that Home Assistant can already switch on and off, and a sens
    charger in your Home Assistant.
 2. On the **Configuration** tab, copy the names into *Charger switch* and *Charger status*. Choose your price area, the time
    your car should be ready, and how much energy it needs at most.
-3. Plug in the car and start the app. Open it with **Open web UI** to see the prices and the plan.
-4. Switch on **Watchdog** on the Info tab, so that Home Assistant starts the app again if it stops working.
-5. Turn off any charging timer in the car itself and in the charger's own app. Two planners get in each other's way.
+3. Under *Show unused optional configuration options*, fill in *Phone for warnings*. Otherwise a warning at night shows only
+   inside Home Assistant.
+4. Plug in the car and start the app. Open it with **Open web UI** to see the prices and the plan.
+5. Switch on **Watchdog** on the Info tab, so that Home Assistant starts the app again if it stops working.
+6. Turn off any charging timer in the car itself and in the charger's own app. Two planners get in each other's way.
 
-More settings appear under *Show unused optional configuration options*: a phone for warnings, a calendar for trips,
-a price limit, and your fees and tax.
+The same place has more: a calendar for trips, a price limit, and your fees and tax.
 
 ## What it adds to your Home Assistant
 
@@ -28,14 +29,15 @@ The app makes two things when it starts, so that a crash cannot leave your car p
 While your car is paused, the app keeps restarting the timer. If the app dies, the timer runs out after 30 minutes and the automation
 switches your charger on. The app refuses to pause anything when the automation is missing or off.
 
-**Try it once:** stop the app, then pause the charger by hand. Within five minutes the charger must be on again.
+**Try it once:** with the car plugged in, stop the app and pause the charger by hand. Then open Developer tools, Actions, and run
+**Timer: Start** on `timer.offpeakev` with a duration of 10 seconds. The charger must switch on when it ends.
 
-The other side of this: while the app is stopped, the automation also ends a pause that **you** set by hand. Switch the
-automation off if you want the charger to stay off.
+If the charger ignores that, the automation tries again every five minutes, for six hours after the last pause. The other side of this:
+in those six hours it also ends a pause that **you** set by hand. Switch the automation off if the charger has to stay off.
 
 ## Stop using it
 
-Stop the app: it asks the charger to resume. If you uninstall it, also delete the automation `offpeakev watchdog` and the
+Stop the app: it asks the charger to resume. Check that the charger is on. If you uninstall the app, then also delete the automation `offpeakev watchdog` and the
 timer `offpeakev`, under Settings. Home Assistant does not do that for you.
 
 ## Questions
@@ -49,7 +51,7 @@ six hours.
 **My country is not Sweden, Germany or Austria.** Make a free account at [ENTSO-E](https://transparency.entsoe.eu), ask
 them for an API token, and paste it under *ENTSO-E token*. This has not been tried against the live service yet, so please tell us.
 
-**My charger has a current limit and no switch.** Use that number as *Charger switch* and fill in *Normal current*.
+**My charger has a current limit and no switch.** Use that number as *Charger switch*. Then you also have to fill in *Normal current*, never more than your charger and cable are made for.
 
 **Where are the prices from?** They are wholesale prices, without your fees and tax unless you add them.
 

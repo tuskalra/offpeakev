@@ -149,10 +149,13 @@ def test_mistakes_are_found_before_anything_is_written(tmp_path):
         ({"price_area": "FI"}, "entsoe_token"),
         ({"charger_control": "light.x"}, "not a switch"),
         ({"charger_status": "sensor.typo"}, "sensor.typo"),
-        ({"notify": "mobile_app_bob"}, "mobile_app_bob"),
+        ({"charger_control": "number.amps"}, "charger_amps"),
+        ({"charger_power": "sensor.p", "_unit": "MW"}, "power_unit"),
         ({"charge_to_percent": 80}, "battery_sensor"),
     ):
         ha = FakeHa()
+        ha.states["number.amps"] = "10"
+        ha.units["sensor.p"] = opt.pop("_unit", "kW")
         with pytest.raises(ConfigError, match=text):
             prepare(ha, tmp_path, **opt)
         assert ha.wrote() == []
@@ -196,6 +199,64 @@ def test_warnings_go_to_home_assistant_and_the_phone(tmp_path):
         "services/persistent_notification/create",
         "services/notify/mobile_app_anna",
     ]
+
+
+@pytest.mark.parametrize("edited", [{"actions": []}, {"action": []}, {"actions": [{"delay": 1}]}, {"actions": "x"}])
+def test_a_rewritten_automation_is_repaired(tmp_path, edited):
+    ha = FakeHa()
+    prepare(ha, tmp_path)
+    good, ha.automation = ha.automation, edited
+    ha.states["timer.offpeakev"] = "active"
+    prepare(ha, tmp_path)
+    assert ha.automation == good
+
+
+def test_a_missing_phone_does_not_stop_the_app(tmp_path, caplog):
+    assert prepare(FakeHa(), tmp_path, notify="mobile_app_old")[1].phone == "notify.mobile_app_old"
+    assert "mobile_app_old" in caplog.text
+
+
+def test_a_start_that_fails_is_told_in_home_assistant(tmp_path):
+    ha = FakeHa()
+    assert asyncio.run(ha_app.serve({**BASE, "charger_status": "sensor.typo"}, tmp_path, ha, 0)) == 1
+    path, data = ha.calls[-1]
+    assert path == "services/persistent_notification/create" and "sensor.typo" in data["message"]
+
+
+def test_a_hiccup_of_home_assistant_is_tried_again(tmp_path, monkeypatch):
+    ha, real, fails = FakeHa(), FakeHa.ask, [1, 1, 1]
+
+    async def ask(self, *q):
+        if fails:
+            fails.pop()
+            raise http.HttpError("HTTP 502", 502)
+        return await real(self, *q)
+
+    async def run(*_):
+        return 0
+
+    monkeypatch.setattr(FakeHa, "ask", ask)
+    monkeypatch.setattr(ha_app, "run", run)
+    assert asyncio.run(ha_app.serve(BASE, tmp_path, ha, 0)) == 0 and not fails
+
+
+def test_a_websocket_that_hangs_up_is_a_hiccup(monkeypatch):
+    from websockets.asyncio.server import serve
+
+    monkeypatch.setenv(ha_app.TOKEN, "t")
+
+    async def go():
+        async def hang_up(ws):
+            await ws.send("{}")
+            await ws.recv()
+            await ws.send('{"type": "auth_ok"}')
+
+        async with serve(hang_up, "127.0.0.1", 0) as srv:
+            port = srv.sockets[0].getsockname()[1]
+            with pytest.raises(http.HttpError, match="hung up"):
+                await ha_app.HomeAssistant(f"http://127.0.0.1:{port}").ask({"type": "timer/list"})
+
+    asyncio.run(go())
 
 
 def test_no_pause_when_the_automation_is_off():

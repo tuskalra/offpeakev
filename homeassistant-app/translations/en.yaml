@@ -34,7 +34,7 @@ configuration:
     description: Makes the plan more exact. A meter for each charge is best.
   charger_amps:
     name: Normal current (A)
-    description: Only if the charger switch is a number. The current to go back to when charging.
+    description: Needed if the charger switch is a number. The current to charge with. Never more than your charger and cable are made for.
   price_multiplier:
     name: Price times
     description: For example 1.25 to add 25 percent VAT.

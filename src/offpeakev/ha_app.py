@@ -15,8 +15,10 @@ import time
 from pathlib import Path
 
 from . import __version__, config, http
+from .build import build_charger
 from .chargers.homeassistant import DEFAULT_STATUS_MAP
 from .cli import run
+from .clock import RealClock
 from .config import Config, ConfigError
 from .model import Warn
 from .notify import Notifier
@@ -30,6 +32,8 @@ PROXY = "172.30.32.2"  # Home Assistant shows the page through this address, and
 NOBODY = 65534
 TIMER = "offpeakev"
 AUTOMATION = "offpeakev_watchdog"
+WATCH_HOURS = 6  # how long after our last pause the automation keeps an eye on the charger
+BIG = 64 * 1024 * 1024  # the list of all entities of a large home
 OWN_FEED = {**{z: "elprisetjustnu" for z in ("SE1", "SE2", "SE3", "SE4")}, "DE": "awattar", "AT": "awattar"}
 AREAS = [*OWN_FEED, *(z for z in EIC if z not in OWN_FEED and z != "DE_LU")]
 MEANS = {  # what the settings page calls it: what the program calls it
@@ -53,13 +57,21 @@ class HomeAssistant:
         return {"Authorization": f"Bearer {http.read_token(TOKEN)}"}
 
     async def get(self, path: str):
-        return await http.get_json(f"{self.url}/api/{path}", self._headers(), allow_http=True)
+        return await http.get_json(f"{self.url}/api/{path}", self._headers(), allow_http=True, max_bytes=BIG)
 
     async def post(self, path: str, data: dict) -> None:
         await http.post_json(f"{self.url}/api/{path}", data, self._headers(), timeout=30, allow_http=True)
 
     async def ask(self, *questions: dict) -> list:
         """Questions that Home Assistant answers only over its websocket."""
+        from websockets.exceptions import WebSocketException
+
+        try:
+            return await self._ask(*questions)
+        except (WebSocketException, TimeoutError) as e:
+            raise http.HttpError(f"Home Assistant hung up ({type(e).__name__})") from None
+
+    async def _ask(self, *questions: dict) -> list:
         from websockets.asyncio.client import connect
 
         ws_url = self.url.replace("http", "ws", 1) + ("/websocket" if self.url == URL else "/api/websocket")
@@ -150,6 +162,8 @@ def to_config(opt: dict, tz: str, units: dict[str, str], timer: str, automation:
         raise ConfigError("price_area: choose where you buy your electricity")
     if OWN_FEED.get(area) is None and not opt.get("entsoe_token"):
         raise ConfigError(f"price_area {area} needs an entsoe_token. The Documentation tab says how to get one")
+    if _is(control, "number") and not opt.get("charger_amps"):
+        raise ConfigError("charger_amps: fill in the normal current of your charger, because its switch is a number")
     words = {k: list(v) for k, v in DEFAULT_STATUS_MAP.items()}
     for w in opt.get("status_words") or []:
         word = w["word"].strip().lower()
@@ -203,7 +217,7 @@ def to_config(opt: dict, tz: str, units: dict[str, str], timer: str, automation:
     return config.from_dict(raw)
 
 
-def automation_for(control: str, amps: float, status: str, paused: list[str], timer: str) -> dict:
+def automation_for(control: str, amps: float, status: str, words: dict[str, list[str]], timer: str) -> dict:
     """The watchdog of docs/CHARGERS.md, for this charger."""
     if _is(control, "number"):
         off = f"{{{{ states('{control}') | float(99) <= 0 }}}}"
@@ -211,12 +225,20 @@ def automation_for(control: str, amps: float, status: str, paused: list[str], ti
     else:
         off = f"{{{{ is_state('{control}', 'off') }}}}"
         on = {"action": f"{control.split('.')[0]}.turn_on", "target": {"entity_id": control}}
-    says_paused = f"{{{{ states('{status}') | lower in {json.dumps(paused)} }}}}"
+
+    def says(kind: str, no: str = "") -> str:
+        return f"{{{{ states('{status}') | lower {no}in {json.dumps(words[kind])} }}}}"
+
+    def when(template: str) -> dict:
+        return {"condition": "template", "value_template": template}
+
+    # Our timer is not running, we paused this charger not long ago, a car is there, and the charger is still off.
+    # Without the second one a switch that its owner turned off for good would be turned on again all day.
     still = [
-        {
-            "condition": "or",
-            "conditions": [{"condition": "template", "value_template": t} for t in (off, says_paused)],
-        }
+        {"condition": "state", "entity_id": timer, "state": "idle"},
+        when(f"{{{{ now() - states['{timer}'].last_changed < timedelta(hours={WATCH_HOURS}) }}}}"),
+        when(says("unplugged", "not ")),
+        {"condition": "or", "conditions": [when(off), when(says("suspended_by_charger"))]},
     ]
     return {
         "alias": "offpeakev watchdog",
@@ -228,12 +250,12 @@ def automation_for(control: str, amps: float, status: str, paused: list[str], ti
             {"trigger": "homeassistant", "event": "start"},
             {"trigger": "time_pattern", "minutes": "/5"},
         ],
-        "conditions": [{"condition": "state", "entity_id": timer, "state": "idle"}, *still],
+        "conditions": still,
         "actions": [
             on,
             {"delay": "00:01:00"},
             {
-                "if": still,
+                "if": [*still, when(says("suspended_by_car", "not "))],  # some switches show "off" for a full car
                 "then": [
                     {
                         "action": "persistent_notification.create",
@@ -271,6 +293,16 @@ async def make_timer(ha: HomeAssistant) -> str:
     return f"timer.{ours['id']}"
 
 
+def _switch_on(automation: dict | None) -> tuple[str, dict] | None:
+    """What our automation does first. None if somebody rewrote it beyond recognition."""
+    try:
+        a = automation["actions"][0]
+        domain, service = a["action"].split(".")
+        return f"services/{domain}/{service}", {"entity_id": a["target"]["entity_id"], **a.get("data", {})}
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+        return None
+
+
 async def make_automation(ha: HomeAssistant, want: dict, timer: str, wait: float = 1) -> str:
     """Our automation, written if it is missing or different, and switched on. Returns its entity id."""
     path = f"config/automation/config/{AUTOMATION}"
@@ -281,13 +313,10 @@ async def make_automation(ha: HomeAssistant, want: dict, timer: str, wait: float
             raise
         have = None
     if have is None or {k: v for k, v in have.items() if k != "id"} != want:
-        if have and have["actions"][0] != want["actions"][0]:
+        last = _switch_on(have)
+        if last and last != _switch_on(want) and (await ha.get(f"states/{timer}"))["state"] != "idle":
             # Another charger than last time. If that one was left paused, nothing else would switch it on again.
-            if (await ha.get(f"states/{timer}"))["state"] != "idle":
-                last = have["actions"][0]
-                await ha.post(
-                    f"services/{last['action'].replace('.', '/')}", {**last["target"], **last.get("data", {})}
-                )
+            await ha.post(*last)
         await ha.post(path, want)
         log.info("wrote the automation '%s' in Home Assistant", want["alias"])
     for _ in range(15):
@@ -326,14 +355,17 @@ async def prepare(opt: dict, ha: HomeAssistant, state_dir: Path) -> tuple[Config
         phone = phone if phone.startswith("notify.") else f"notify.{phone}"
         services = {d["domain"]: d["services"] for d in await ha.get("services")}
         if phone.split(".", 1)[1] not in services.get("notify", {}):
-            raise ConfigError(
-                f"notify: Home Assistant has no action {phone}. It looks like notify.mobile_app_your_phone"
+            log.warning(
+                "notify: Home Assistant has no action %s now. It looks like notify.mobile_app_your_phone", phone
             )
+    else:
+        log.warning("no phone alerts: fill in 'Phone for warnings', or nobody sees a warning at night")
     # All settings are checked before anything is written into Home Assistant.
     draft = to_config(opt, core["time_zone"], units, f"timer.{TIMER}", "", state_dir)
+    build_charger(draft, RealClock())
     timer = await make_timer(ha)
-    paused = draft.charger.options["status_map"]["suspended_by_charger"]
-    want = automation_for(control, draft.charger.options["current_on"], status, paused, timer)
+    o = draft.charger.options
+    want = automation_for(control, o["current_on"], status, o["status_map"], timer)
     automation = await make_automation(ha, want, timer)
     cfg = to_config(opt, core["time_zone"], units, timer, automation, state_dir)
     return cfg, HaNotifier(cfg.notify, ha, phone)
@@ -359,8 +391,27 @@ def healthy(folder: Path, max_age: float = 600) -> bool:
         return False
 
 
-async def serve(opt: dict, folder: Path) -> int:
-    ready = await prepare(opt, HomeAssistant(), folder)
+async def serve(opt: dict, folder: Path, ha: HomeAssistant | None = None, wait: float = 15) -> int:
+    ha = ha or HomeAssistant()
+    for left in reversed(range(20)):
+        try:
+            ready = await prepare(opt, ha, folder)
+            break
+        except (ConfigError, http.HttpError, OSError) as e:
+            if left and not isinstance(e, ConfigError):  # Home Assistant may be restarting
+                log.info("trying again: %s", e)
+                await asyncio.sleep(wait)
+                continue
+            log.error("%s", e)
+            text = f"The app stopped, so your car is not being planned. {e}"
+            try:
+                await ha.post(
+                    "services/persistent_notification/create",
+                    {"title": "offpeakev", "message": text, "notification_id": "offpeakev_start"},
+                )
+            except (http.HttpError, OSError):
+                log.error("and Home Assistant could not be told")
+            return 1
     return 0 if ready is None else await run(*ready)
 
 
@@ -374,13 +425,7 @@ def main(argv: list[str]) -> int:
     if opt.get("entsoe_token"):
         os.environ["ENTSOE_TOKEN"] = opt["entsoe_token"]
     drop_root(folder)
-    try:
-        return asyncio.run(serve(opt, folder))
-    except ConfigError as e:
-        log.error("%s", e)
-    except (http.HttpError, OSError) as e:
-        log.error("cannot set up Home Assistant: %s", e)
-    return 1
+    return asyncio.run(serve(opt, folder))
 
 
 if __name__ == "__main__":

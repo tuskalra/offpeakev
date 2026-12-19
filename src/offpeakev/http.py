@@ -91,9 +91,13 @@ async def get_bytes(
 
 
 async def get_json(
-    url: str, headers: dict[str, str] | None = None, timeout: float = 15, allow_http: bool = False
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: float = 15,
+    allow_http: bool = False,
+    max_bytes: int = MAX_BYTES,
 ) -> Any:
-    raw = await get_bytes(url, headers, timeout, allow_http=allow_http)
+    raw = await get_bytes(url, headers, timeout, max_bytes, allow_http)
     try:
         return json.loads(raw)
     except ValueError:
