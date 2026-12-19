@@ -104,3 +104,11 @@ entity = "sensor.my_car_battery"
 `token_env` names the variable with an access token. The same warning is sent at most once per `cooldown_minutes` (360). `offpeakev check --notify` sends a test message.
 
 Without this, warnings are only in the log and in `status.json`, where nobody looks at three in the morning.
+
+## [dashboard], optional
+| Setting | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Show the [dashboard](RUNNING.md#the-dashboard) while `offpeakev run` is running |
+| `host` | `127.0.0.1` | This computer only. `0.0.0.0` lets everyone on your home network look |
+| `port` | `8321` | |
+| `allowed_names` | none | Other names you reach it by, such as `["pi.home"]`. Addresses and this computer's own name always work |

@@ -1,0 +1,16 @@
+# docker compose run --rm offpeakev init -c /data/config.toml    writes a safe, simulated setup into ./data
+# docker compose up -d                                           runs it; the dashboard is on port 8321
+services:
+  offpeakev:
+    build: .
+    restart: unless-stopped
+    init: true
+    user: "${PUID:-1000}:${PGID:-1000}" # the owner of ./data, set in .env
+    read_only: true
+    tmpfs: /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes: ["./data:/data"]
+    ports: ["127.0.0.1:8321:8321"] # this computer only; write "8321:8321" to open it to your home network
+    environment:
+      HA_TOKEN: ${HA_TOKEN:-}

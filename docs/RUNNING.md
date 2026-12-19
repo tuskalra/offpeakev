@@ -4,6 +4,33 @@ offpeakev has to be running to plan your charging, so put it on something that i
 server, the computer that runs Home Assistant. A laptop that sleeps is a poor choice: while it sleeps nothing is
 planned, and your car simply charges as if offpeakev were not there.
 
+## Docker
+In your clone:
+```bash
+mkdir -p data
+printf "PUID=$(id -u)\nPGID=$(id -g)\n" > .env                      # your own user, so it can write in data/
+docker compose run --rm offpeakev init -c /data/config.toml   # a simulated setup that is safe to run
+docker compose up -d
+docker compose logs -f
+```
+Your settings and its memory are in `data/`. Tokens go in `.env`, such as `HA_TOKEN=...`. To see the dashboard, add
+`host = "0.0.0.0"` under `[dashboard]` in `data/config.toml`, then `docker compose restart`. After `git pull`, update with
+`docker compose up -d --build`.
+
+## The dashboard
+```toml
+[dashboard]
+enabled = true
+```
+Then open <http://localhost:8321>. It only shows, it cannot change anything, and it loads nothing from the internet.
+
+To see it on your phone, set `host = "0.0.0.0"` (with Docker also change the `ports` line in `compose.yaml`) and open
+`http://<address of this computer>:8321`. In the share menu, **Add to Home Screen** gives it an icon. If you reach it by a name of your
+own, list it: `allowed_names = ["pi.home"]`.
+
+There is no password: everyone on your home network can then see when you charge and what your trips are called. Never open
+this port to the internet.
+
 ## Linux with systemd
 Put your tokens in `~/.config/offpeakev/env` (one `NAME=value` per line, then `chmod 600` it). The service files expect
 your clone in `~/offpeakev`; edit the path in them if it is elsewhere.
@@ -37,5 +64,6 @@ send you a message too, add a notify action to it.
 `status --check` exits with 2 when stale and 1 when there is a critical warning, for any other monitor.
 
 ## Files
-`status.json` in the state directory holds the plan, goals and warnings, for dashboards. `state.json` is its memory.
+`status.json` in the state directory holds the plan, goals and warnings, for your own dashboards. `history.json` is for the
+built-in one. `state.json` is its memory.
 Deleting it is safe while the charger is not paused; goals are then counted from zero.

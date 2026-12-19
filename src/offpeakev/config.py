@@ -100,6 +100,14 @@ class NotifyCfg:
 
 
 @dataclass
+class DashboardCfg:
+    enabled: bool = False
+    host: str = "127.0.0.1"  # this computer only; 0.0.0.0 = everyone on your home network can look
+    port: int = 8321
+    allowed_names: list[str] = field(default_factory=list)  # other names you reach it by, such as "pi.home"
+
+
+@dataclass
 class Config:
     timezone: str = "Europe/Stockholm"
     state_dir: str = "~/.local/state/offpeakev"
@@ -111,6 +119,7 @@ class Config:
     safety: SafetyCfg = field(default_factory=SafetyCfg)
     car: CarCfg = field(default_factory=CarCfg)
     notify: NotifyCfg = field(default_factory=NotifyCfg)
+    dashboard: DashboardCfg = field(default_factory=DashboardCfg)
 
     @property
     def tz(self) -> ZoneInfo:
@@ -184,6 +193,7 @@ def from_dict(raw: dict) -> Config:
         "calendar": ("calendar", CalendarCfg),
         "safety": ("safety", SafetyCfg),
         "notify": ("notify", NotifyCfg),
+        "dashboard": ("dashboard", DashboardCfg),
     }
     for key, (attr, cls) in simple.items():
         if key in raw:
@@ -241,6 +251,7 @@ RANGES = {
     ("safety", "plug_warn_hours"): (0, 168),
     ("car", "battery_kwh"): (0, 1000),
     ("notify", "cooldown_minutes"): (5, 10080),
+    ("dashboard", "port"): (0, 65535),  # 0 = any free port
 }
 
 
@@ -274,6 +285,10 @@ def validate(cfg: Config) -> None:
         parse_dt(t.ready_by, cfg.tz, f"trip #{i} ready_by")
         if not 0 < t.energy_kwh <= 1000:
             raise ConfigError(f"trip #{i}: energy_kwh must be between 0 and 1000")
+    if not isinstance(cfg.dashboard.allowed_names, list) or not all(
+        isinstance(n, str) for n in cfg.dashboard.allowed_names
+    ):
+        raise ConfigError('dashboard.allowed_names must be a list such as ["pi.home"]')
     if cfg.notify.ntfy_url and not cfg.notify.ntfy_url.startswith(("https://", "http://")):
         raise ConfigError("notify.ntfy_url must start with https://")
 

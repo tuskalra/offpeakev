@@ -35,3 +35,6 @@ must_reach = false
 [safety]
 # price_cap = 1.50            # never pay more per kWh than this for optional charging
 on_no_prices = "charge_now"   # if prices are unavailable, charge now rather than risk a flat battery
+
+[dashboard]
+enabled = true                # a page with prices and plan on http://localhost:8321, this computer only

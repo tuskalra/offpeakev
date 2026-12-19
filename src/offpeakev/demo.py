@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import tempfile
+import webbrowser
 from datetime import datetime, time, timedelta
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from .build import build_feed
 from .chargers.simulated import SimulatedCharger
 from .clock import FakeClock
 from .controller import Controller
+from .dashboard import History, document, frame, naive_cost, page
 from .model import Slot
 from .state import StateStore
 
@@ -28,20 +30,6 @@ END:VCALENDAR
 """
 
 
-def naive_cost(slots: list[Slot], start: datetime, kwh: float, power: float) -> float:
-    """What charging immediately at plug-in would have cost for the same energy."""
-    cost, left, t = 0.0, kwh, start
-    for s in sorted(slots):
-        if s.end <= t or left <= 0:
-            continue
-        a = max(s.start, t)
-        hrs = (s.end - a).total_seconds() / 3600
-        take = min(left, power * hrs)
-        cost += take * s.price
-        left -= take
-    return cost
-
-
 async def run_demo(
     live_zone: str | None = None,
     soc: float = 0.30,
@@ -49,12 +37,24 @@ async def run_demo(
     trip: float | None = None,
     plug_in: time = time(18),
     out=print,
+    html: str | None = None,
+    show: bool = False,
 ) -> int:
     with tempfile.TemporaryDirectory(prefix="offpeakev-demo-") as d:
-        return await _run(Path(d), live_zone, soc, energy, trip, plug_in, out)
+        frames: list[dict] = []
+        code, doc = await _run(Path(d), live_zone, soc, energy, trip, plug_in, out, frames)
+    if doc and (html or show):
+        target = Path(html) if html else Path(tempfile.mkdtemp(prefix="offpeakev-")) / "night.html"
+        target.write_text(page(doc), encoding="utf-8")
+        out(f"\nThe night as a picture: {target.resolve()}")
+        if show and not webbrowser.open(target.resolve().as_uri()):
+            out("No browser found here: open that file yourself.")
+    return code
 
 
-async def _run(folder: Path, live_zone, soc: float, energy: float, trip, plug_in: time, out) -> int:
+async def _run(
+    folder: Path, live_zone, soc: float, energy: float, trip, plug_in: time, out, frames
+) -> tuple[int, dict | None]:
     raw = {
         "timezone": "Europe/Stockholm",
         "prices": {"provider": "static", "synthetic": True, "minutes": 15},
@@ -97,12 +97,13 @@ async def _run(folder: Path, live_zone, soc: float, energy: float, trip, plug_in
     warned: dict[str, str] = {}
     slots: dict[datetime, Slot] = {}  # every price seen, also those dropped from memory after midnight
     paid = last_total = 0.0
+    hist = History()
     first = True
     while clock.now() < ready:
         res = await ctl.tick()
         if res.prices_ok is False and first:
             out(f"No prices: {ctl.prices_error}")
-            return 1
+            return 1, None
         if first:
             out("Plan made at plug-in:")
             for line in res.plan.lines(tz):
@@ -121,11 +122,14 @@ async def _run(folder: Path, live_zone, soc: float, energy: float, trip, plug_in
         last_total = car.total_kwh
         if ctl.state.full and not any("  FULL " in e for e in events):
             events.append(f"{stamp()}  FULL  the car stopped drawing current (the charger told us, no car login)")
+        hist.update(ctl, res)
+        if clock.now().minute % 5 == 0 or res.action != "none":
+            frames.append(frame(ctl, res, hist))
         clock.advance(60)
     for e in events:
         out(e)
     delivered = car.total_kwh
-    base = naive_cost(list(slots.values()), start, delivered, 7.4)
+    base = naive_cost(list(slots.values()), start, delivered, 7.4) or 0.0
     out("")
     out(f"Delivered {delivered:.1f} kWh, battery now {car.soc:.0%}.")
     out(
@@ -134,4 +138,5 @@ async def _run(folder: Path, live_zone, soc: float, energy: float, trip, plug_in
     )
     out("Energy price only: no grid fee, tax or charging losses.")
     out("Warnings: " + (", ".join(warned) or "none"))
-    return 0 if delivered > 0 else 1
+    doc = document(ctl, hist, frames, start, ready, demo="live" if live_zone else "sample")
+    return (0 if delivered > 0 else 1), doc

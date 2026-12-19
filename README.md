@@ -20,8 +20,9 @@ get you ready on time, and pauses and resumes the charger. When the car stops dr
 
 One line, runs the demo without installing offpeakev (needs git and [uv](https://docs.astral.sh/uv/getting-started/installation/)):
 ```bash
-uvx --from git+https://github.com/tuskalra/offpeakev offpeakev demo
+uvx --from git+https://github.com/tuskalra/offpeakev offpeakev demo --show
 ```
+Or just **[watch a night in your browser](https://tuskalra.github.io/offpeakev/)**, nothing to install.
 
 ### Or install it
 
@@ -60,6 +61,7 @@ Paid 17.47 kr (made-up sample prices); charging right at plug-in would have cost
 
 More to try:
 ```bash
+.venv/bin/offpeakev demo --show                       # watch the night as a picture in your browser
 .venv/bin/offpeakev demo --trip 40                    # a calendar event asks for 40 kWh by tomorrow morning
 .venv/bin/offpeakev demo --trip 40 --plug-in 03:00   # home late, too little time: see the warning
 .venv/bin/offpeakev demo --live-prices SE3            # last night's real market prices in Sweden (SE1 to SE4)
@@ -77,6 +79,8 @@ price is the same all day, offpeakev saves you nothing.
 - **It tells you when something is wrong**: too little time before you leave, missing prices, a charger that ignores
   commands, a car that does not wake up. In the log, in `status.json` and on your phone through
   [ntfy](https://ntfy.sh) if you set it up.
+- **You can see it.** A [dashboard](docs/RUNNING.md#the-dashboard) for phone, tablet and computer: the prices as a street of
+  houses, what is planned, what was charged, and what charging straight away would have cost.
 - **It explains itself.** `offpeakev plan` prints the hours it will use, their price, and why it is waiting now.
 
 Cheap-hour charging itself is not new. [evcc](https://evcc.io) plans charging before a departure time too, supports very
@@ -112,7 +116,7 @@ hardware, please tell us how it went with the **Charger report** issue form. A f
 1. Set up your charger: [docs/CHARGERS.md](docs/CHARGERS.md). For Home Assistant that includes a small watchdog,
    without which offpeakev refuses to start.
 2. Set your times, kWh and price zone: [docs/CONFIG.md](docs/CONFIG.md).
-3. Keep it running and know when it stops: [docs/RUNNING.md](docs/RUNNING.md).
+3. Keep it running, with Docker or systemd, and know when it stops: [docs/RUNNING.md](docs/RUNNING.md).
 
 **You stay in charge.** `offpeakev boost --hours 2` charges now, `hold --hours 6` pauses, `release` clears both. A charge
 you start yourself in the charger's app is left alone until it stops, for at most six hours (`manual_max_hours`).

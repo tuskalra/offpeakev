@@ -35,7 +35,7 @@ offpeakev = "offpeakev.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-offpeakev = ["*.toml"]
+offpeakev = ["*.toml", "*.html", "*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

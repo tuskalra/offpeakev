@@ -58,6 +58,16 @@ jobs:
       - run: .venv\Scripts\offpeakev plan
       - run: .venv\Scripts\pip install -e ".[dev,ocpp]"
       - run: .venv\Scripts\python -m pytest --durations=15
+  docker:
+    # exactly what docs/RUNNING.md says
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: mkdir -p data && printf "PUID=$(id -u)\nPGID=$(id -g)\n" > .env
+      - run: docker compose run --rm offpeakev init -c /data/config.toml
+      - run: sed -i '/^enabled = true  .*page with/a host = "0.0.0.0"' data/config.toml
+      - run: docker compose up -d
+      - run: for i in $(seq 30); do curl -sf http://localhost:8321/data.json | grep -q frames && exit 0; sleep 1; done; docker compose logs; exit 1
   links:
     # every file and heading the docs link to exists
     runs-on: ubuntu-latest

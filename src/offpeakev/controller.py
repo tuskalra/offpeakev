@@ -72,6 +72,7 @@ class Controller:
         self.car = car
         self.state: State = store.load()
         self.slots: list[Slot] = []
+        self.planned_on: list[Slot] = []  # `slots`, and guesses for the hours that are not published yet
         self.prices_fetched: datetime | None = None
         self.prices_ok_at: datetime | None = None
         self.prices_error = ""
@@ -327,7 +328,8 @@ class Controller:
         power = min(cfg.charger.power_kw, st.observed_kw or cfg.charger.power_kw) * sf.power_derate
         if have_prices:
             horizon = max((g.deadline for g, _ in pairs), default=now)
-            plan = scheduler.plan(now, extend(self.slots, horizon), buy, power, sf.price_cap)
+            self.planned_on = extend(self.slots, horizon)
+            plan = scheduler.plan(now, self.planned_on, buy, power, sf.price_cap)
         else:
             plan = Plan()
         for g, rem in buy:

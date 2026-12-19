@@ -12,6 +12,7 @@ python3 -m venv .venv
 - Open an issue before anything large, so nobody works in vain.
 - Every fix comes with a test that fails without it. `tests/test_awkward_nights.py` has many
   examples that replay a whole night in a second.
+- Changed the dashboard? Remake the online demo: `offpeakev demo --trip 40 --html docs/index.html`.
 - The core stays free of dependencies. Optional adapters may need one; say in the pull request why, and its licence.
 - When something is unknown, do nothing harmful and warn. Never guess.
 

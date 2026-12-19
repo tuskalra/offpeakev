@@ -121,6 +121,9 @@ class StateStore:
     def write_status(self, data: dict) -> None:
         self._atomic(self.status_path, data, durable=False)  # rewritten every round: spare the SD card
 
+    def write_history(self, data: dict) -> None:
+        self._atomic(self.dir / "history.json", data, durable=False)  # only for the dashboard
+
     def _atomic(self, path: Path, data: dict, durable: bool = True) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=path.name, suffix=".tmp")

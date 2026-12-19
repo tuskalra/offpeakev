@@ -23,6 +23,7 @@ from .chargers.base import ChargerError
 from .clock import RealClock
 from .config import Config, ConfigError
 from .controller import Controller, TickResult
+from .dashboard import Dashboard, History, live_document
 from .model import Status, Warn
 from .notify import Notifier
 from .state import StateStore
@@ -194,6 +195,15 @@ async def cmd_run(args) -> int:
     log.info("offpeakev %s running, tick every %ss. Ctrl-C to stop.", __version__, cfg.safety.tick_seconds)
     if cfg.charger.type != "simulated" and not cfg.notify.ntfy_url:
         log.warning("no phone alerts: set [notify] ntfy_url, or nobody sees a warning at night")
+    board = hist = None
+    if cfg.dashboard.enabled:
+        try:
+            board = Dashboard(cfg.dashboard)
+            board.start()
+            hist = History(cfg.state_path / "history.json")
+            log.info("dashboard: %s", board.url)
+        except OSError as e:  # a picture is never worth an uncharged car
+            log.warning("no dashboard, port %s: %s", cfg.dashboard.port, e)
     start = getattr(charger, "start_server", None)
     if start:
         await start()
@@ -201,6 +211,12 @@ async def cmd_run(args) -> int:
         while not stop.is_set():
             res = await ctl.tick()
             log.info("%s: %s", res.action, res.reason)
+            if board:
+                try:
+                    hist.update(ctl, res)
+                    board.show(live_document(ctl, res, hist))
+                except Exception:  # noqa: BLE001 - the same: charging goes on
+                    log.exception("dashboard not updated")
             try:
                 await asyncio.wait_for(stop.wait(), timeout=cfg.safety.tick_seconds)
             except TimeoutError:
@@ -208,6 +224,8 @@ async def cmd_run(args) -> int:
     finally:
         await ctl.release()
         await charger.close()
+        if board:
+            board.close()
     return 0
 
 
@@ -272,7 +290,15 @@ def cmd_demo(args) -> int:
     if not (plug_in >= time(12) or plug_in < time(7)) or plug_in.tzinfo:
         raise ConfigError("--plug-in must be between 12:00 and 07:00 the next morning")
     return asyncio.run(
-        run_demo(live_zone=args.live_prices, soc=args.soc, energy=args.energy, trip=args.trip, plug_in=plug_in)
+        run_demo(
+            live_zone=args.live_prices,
+            soc=args.soc,
+            energy=args.energy,
+            trip=args.trip,
+            plug_in=plug_in,
+            html=args.html,
+            show=args.show,
+        )
     )
 
 
@@ -323,6 +349,8 @@ def main(argv: list[str] | None = None) -> int:
         help="add a calendar event tomorrow morning that asks for this much (default 40)",
     )
     p.add_argument("--plug-in", default="18:00", metavar="HH:MM", help="when the car is plugged in (default 18:00)")
+    p.add_argument("--show", action="store_true", help="watch the night as a picture in your browser")
+    p.add_argument("--html", metavar="FILE", help="save that picture as one file you can open or share")
     p.set_defaults(fn=cmd_demo)
 
     args = ap.parse_args(argv)
