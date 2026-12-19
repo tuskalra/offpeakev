@@ -21,7 +21,7 @@ class ConfigError(Exception):
 class PricesCfg:
     provider: str = "elprisetjustnu"  # elprisetjustnu | awattar | entsoe | static
     zone: str = "SE3"
-    currency: str = "SEK"
+    currency: str = ""  # empty = what the provider delivers
     multiplier: float = 1.0  # price = feed * multiplier + add (VAT, markup, grid fee)
     add: float = 0.0
     refresh_minutes: int = 30
@@ -257,6 +257,8 @@ RANGES = {
 
 
 def validate(cfg: Config) -> None:
+    if not cfg.prices.currency:
+        cfg.prices.currency = "EUR" if cfg.prices.provider in ("awattar", "entsoe") else "SEK"
     for (section, name), (low, high) in RANGES.items():
         v = getattr(getattr(cfg, section), name)
         if v is not None and not low <= v <= high:

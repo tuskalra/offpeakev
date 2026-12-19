@@ -65,19 +65,38 @@ triggers:
       entity_id: timer.offpeakev
   - trigger: homeassistant
     event: start
+  - trigger: time_pattern
+    minutes: "/5"
 conditions:
   - condition: state
     entity_id: timer.offpeakev
     state: idle
+  - condition: not
+    conditions:
+      - condition: state
+        entity_id: switch.my_charger_charging
+        state: "on"
 actions:
   - action: switch.turn_on
     target:
       entity_id: switch.my_charger_charging
+  - delay: "00:01:00"
+  - if:
+      - condition: state
+        entity_id: switch.my_charger_charging
+        state: "off"
+    then:
+      - action: persistent_notification.create
+        data:
+          title: Car charger
+          message: The charger is still paused although offpeakev is not running. Trying again every 5 minutes.
 ```
 3. Try it: pause the charger by hand, go to Developer tools, Actions, run **Timer: Start** on `timer.offpeakev` with a
    duration of 10 seconds. The charger must switch on when it ends.
 
-The second trigger covers a power cut in which Home Assistant was down when the timer ended. `watchdog_minutes`
+The second trigger covers a power cut in which Home Assistant was down when the timer ended. The third tries again if the
+charger ignored the command. It also means that a pause you set by hand ends within five minutes while offpeakev is not
+pausing: switch the automation off if you want the charger to stay off. `watchdog_minutes`
 (30, between 10 and 240) is how long a pause may outlive offpeakev. With `control = "current"`, let the automation set
 the number back to your normal current instead. If you have another safety net, `no_watchdog = true` turns this off.
 
@@ -98,8 +117,11 @@ The one that matters most is `suspended_by_car`: the car is connected and *choos
 its own charge limit or timer looks the same, so offpeakev stops buying and tells you if a goal was still open. Turn off
 charging timers in the car. Watch the sensor once when your car finishes charging to find your word.
 
-With a session energy meter the count is the charger's own. Without a meter it is an estimate from the power, or from
-`power_kw` if there is no power reading either: the plan can then stop too early if the car charges slower than that. A meter that updates rarely is fine, but then up to one update's worth of energy
+With a meter that starts at zero for each car, the count is the charger's own. A lifetime meter works too, but after an
+interruption of more than ten minutes, or when it appears late, what it shows cannot be tied to this car, and offpeakev
+rather buys too much. Without a meter it is an estimate from the power, or from
+`power_kw` if there is no power reading either: the plan can then stop too early if the car charges slower than that. If a power reading has not changed for five minutes
+the result is called a guess, with a warning. A meter that updates rarely is fine, but then up to one update's worth of energy
 can be bought too much.
 
 ## OCPP 1.6J

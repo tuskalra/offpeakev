@@ -4,6 +4,7 @@ it was seen to fail before the fix."""
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -16,9 +17,10 @@ from offpeakev.chargers.base import ChargerError
 from offpeakev.chargers.homeassistant import HomeAssistantCharger
 from offpeakev.chargers.simulated import SimulatedCharger
 from offpeakev.clock import FakeClock
-from offpeakev.config import ConfigError
+from offpeakev.config import ConfigError, from_dict
+from offpeakev.controller import _dedupe
 from offpeakev.dashboard import History
-from offpeakev.model import ChargerState, Goal, Status
+from offpeakev.model import ChargerState, Goal, Status, Warn
 from offpeakev.prices.base import PriceError, tidy
 from offpeakev.scheduler import plan
 
@@ -560,7 +562,7 @@ def test_ocpp_without_an_energy_meter_uses_the_power(tmp_path):
     assert asyncio.run(box.state()).session_kwh == 2.0
 
 
-def test_an_old_ocpp_power_reading_is_not_believed_for_ever():
+def test_an_old_ocpp_power_reading_is_marked_and_asked_again():
     ocpp = pytest.importorskip("offpeakev.chargers.ocpp")
     clock = FakeClock(at(2026, 12, 19, 18))
     asked = []
@@ -576,13 +578,13 @@ def test_an_old_ocpp_power_reading_is_not_believed_for_ever():
         box.seen_meter(1, [{"sampled_value": [{"value": "7000", "measurand": "Power.Active.Import", "unit": "W"}]}], 7)
         powers = []
         for _ in range(20):
-            powers.append((await box.state()).power_kw)
+            powers.append((await box.state()).stale)
             await asyncio.sleep(0)
             clock.advance(60)
         return powers
 
     powers = asyncio.run(go())
-    assert powers[5] == 7 and powers[-1] is None and 2 <= len(asked) <= 4
+    assert not powers[3] and powers[6] and powers[-1] and 2 <= len(asked) <= 5
 
 
 def test_an_old_ocpp_connection_cannot_change_the_new_one():
@@ -602,3 +604,123 @@ def test_an_old_ocpp_connection_cannot_change_the_new_one():
     assert old.on_start(1, "CARD", 7000).transaction_id != tx
     old.on_meter(1, [{"sampled_value": [{"value": "9000"}]}], tx)
     assert (box._status, box._tx, box._register) == ("Charging", tx, 0)
+
+
+# ---- third outside check ------------------------------------------------------------------------------------------
+
+
+def test_a_car_swap_between_two_looks_is_still_seen():
+    ocpp = pytest.importorskip("offpeakev.chargers.ocpp")
+
+    async def go():
+        box = ocpp.OcppCharger(FakeClock(at(2026, 12, 19, 18)), "box")
+        box._session = object()
+        box.seen_status(1, "SuspendedEVSE", "NoError")
+        first = (await box.state()).status
+        box.seen_status(1, "Available", "NoError")
+        box.seen_status(1, "SuspendedEVSE", "NoError")
+        return first, (await box.state()).status, (await box.state()).status
+
+    first, between, after = asyncio.run(go())
+    assert first != Status.UNPLUGGED and between == Status.UNPLUGGED and after != Status.UNPLUGGED
+
+
+def test_the_battery_is_not_trusted_after_a_drive(tmp_path):
+    class Car:
+        soc = 85
+
+        async def battery_percent(self):
+            return self.soc
+
+    car = Car()
+    rig = Rig(
+        tmp_path,
+        sim={"soc": 0.85},
+        prices=[1] * 30,
+        car=car,
+        car_table={"adapter": "ha_sensor", "battery_kwh": 60},
+        schedule={"target_percent": 80, "must_reach": True, "energy_kwh": 10, "ready_by": "23:00"},
+    )
+    rig.run(0.25)
+    rig.sim.unplug()
+    car.soc = None  # the car's sensor is gone while it drives
+    rig.run(1.5)
+    rig.sim.drive(15)
+    rig.sim.plug_in()
+    rig.run(3.25)
+    assert rig.sim.session_kwh >= 9.9
+
+
+@pytest.mark.parametrize("total", [0.5, 4, 8, 900])
+def test_a_late_lifetime_meter_is_not_this_session(tmp_path, total):
+    rig = Rig(tmp_path, prices=[1, 1, 1], charger={"type": "simulated", "power_kw": 11}, sim={"max_kw": 2.4}, **trip(4))
+    rig.sim.session_meter = False  # Home Assistant cannot say what kind of meter it is
+    real = rig.sim.state
+
+    async def state():
+        s = await real()
+        late = rig.clock.now() >= rig.start + timedelta(minutes=30)
+        return replace(s, session_kwh=total + s.session_kwh if late else None)
+
+    rig.sim.state = state
+    rig.run(2)
+    rig.tick()
+    assert rig.sim.total_kwh >= 3.5 or rig.seen, (rig.sim.total_kwh, rig.ctl.state.total_kwh)
+
+
+def test_an_old_power_reading_is_told(tmp_path):
+    rig = Rig(tmp_path, prices=[1, 1, 1], **trip(2))
+    real = rig.sim.state
+
+    async def state():
+        return replace(await real(), session_kwh=None, power_kw=7.0, stale=True)
+
+    rig.sim.state = state
+    rig.run(0.2)
+    assert [w.severity for w in rig.seen.values() if w.code == "ENERGY_ESTIMATED"] == ["warning"]
+
+
+def test_home_assistant_marks_a_quiet_sensor():
+    clock = FakeClock(at(2026, 12, 19, 18))
+    box = PretendHA(clock).box
+    old, new = (clock.now() - timedelta(minutes=6)).isoformat(), clock.now().isoformat()
+    assert box._old({"last_updated": old}) and not box._old({"last_updated": new})
+    assert not box._old({"last_updated": old, "last_reported": new}) and not box._old({})
+
+
+def test_the_same_miss_at_another_time_is_told_again():
+    one = Warn("DEADLINE_MISSED", "Airport: 2.0 kWh not delivered", "critical", "cal-1@18:10")
+    assert len(_dedupe([one, one, replace(one, goal_id="cal-1@18:30")])) == 2
+
+
+def test_the_last_stretch_of_a_slow_meter_is_paid_for(tmp_path):
+    sim = {"max_kw": 6, "limit_soc": 0.35}
+    rig = Rig(tmp_path, prices=[1, 10, 10], sim=sim, safety={"tick_seconds": 300}, **trip(10))
+    real, history = rig.sim.state, History()
+
+    async def state():
+        s = await real()
+        return replace(s, session_kwh=s.session_kwh if minute % 45 == 0 else minute // 45 * 4.5)
+
+    rig.sim.state = state
+    for minute in range(0, 91, 5):  # noqa: B007 - `state` reads it
+        history.update(rig.ctl, rig.tick())
+        rig.clock.advance(300)
+    assert history.session(6)["cost"] == pytest.approx(36, abs=0.1)
+
+
+@pytest.mark.parametrize("provider,money", [("awattar", "EUR"), ("entsoe", "EUR"), ("elprisetjustnu", "SEK")])
+def test_prices_carry_the_money_the_feed_delivers(provider, money):
+    assert from_dict({"prices": {"provider": provider, "zone": "DE"}}).prices.currency == money
+
+
+@pytest.mark.parametrize("bad", [{"code": []}, {"message": None}, {"severity": 3}, {"until": 5}])
+def test_a_damaged_saved_warning_does_not_stop_the_charging(tmp_path, bad):
+    rig = Rig(tmp_path, prices=[1, 1], **trip(2))
+    rig.tick()
+    raw = json.loads(rig.store.path.read_text())
+    until = (rig.start + timedelta(hours=12)).isoformat()
+    raw["sticky"] = [{"code": "X", "message": "y", "severity": "critical", "until": until, "goal": ""} | bad]
+    rig.store.path.write_text(json.dumps(raw))
+    rig.boot()
+    assert "error" not in rig.tick().reason and "error" not in rig.tick().reason

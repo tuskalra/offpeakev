@@ -42,7 +42,7 @@ STATUS = {
 }
 
 
-FRESH = timedelta(minutes=5)  # a power reading older than this may no longer be true
+FRESH = timedelta(minutes=4)  # a power reading older than this may no longer be true
 
 
 def _z(d: datetime) -> str:
@@ -107,6 +107,7 @@ class _Session(ChargePoint):
 
 class OcppCharger:
     name = "ocpp"
+    session_meter = True
 
     def __init__(
         self,
@@ -145,6 +146,7 @@ class OcppCharger:
         self._asking: asyncio.Task | None = None
         self._register: float | None = None  # kWh, the charger's absolute meter
         self._register_start: float | None = None
+        self._left = False  # the car was unplugged, and the controller has not heard it yet
         self._metered = False  # a real reading has arrived, not only the number a transaction began with
         self._tx: int | None = None
         self._next_tx = int(clock.now().timestamp()) % 1_000_000_000
@@ -233,6 +235,7 @@ class OcppCharger:
         self._status, self._error = status, "" if error == "NoError" else error
         if status == "Available":
             self._tx = self._register_start = None
+            self._left = True
         if status != "Charging":
             self._power = 0.0 if self._power is not None else None
 
@@ -292,18 +295,20 @@ class OcppCharger:
             raise ChargerError("the charger is not connected")
         if self._status is None:
             raise ChargerError("connected, waiting for its first status")
+        if self._left:  # tell it once, even if the next car is already there
+            self._left = False
+            return ChargerState(Status.UNPLUGGED, self.clock.now(), detail="Available")
         status = STATUS.get(self._status, Status.UNKNOWN)
         if status == Status.SUSPENDED_BY_CAR and self._paused:
             status = Status.SUSPENDED_BY_CHARGER  # some chargers say SuspendedEV when WE set the limit to 0
-        power = self._power
-        if status == Status.CHARGING and power is not None and self.clock.now() - self._power_at > FRESH:
+        stale = status == Status.CHARGING and self._power is not None and self.clock.now() - self._power_at > FRESH
+        if stale:
             self._ask_meter()
-            if self.clock.now() - self._power_at > 3 * FRESH:
-                power = None  # it may have changed long ago
         kwh = None
         if self._metered and self._register is not None and self._register_start is not None:
             kwh = max(0.0, self._register - self._register_start)
-        return ChargerState(status, self.clock.now(), power, kwh, " ".join(x for x in (self._status, self._error) if x))
+        detail = " ".join(x for x in (self._status, self._error) if x)
+        return ChargerState(status, self.clock.now(), self._power, kwh, detail, stale)
 
     def _ask_meter(self) -> None:
         """Ask for a new reading, at most once per FRESH. Not every charger answers."""

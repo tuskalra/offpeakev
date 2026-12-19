@@ -153,7 +153,7 @@ class Feed:
     def look(self, kwh=0.0, minutes=1, status=Status.CHARGING):
         self.now += timedelta(minutes=minutes)
         self.ctl.state.total_kwh += kwh
-        self.hist.update(self.ctl, NS(now=self.now, charger=NS(status=status)))
+        self.hist.update(self.ctl, NS(now=self.now, charger=NS(status=status), action="none"))
         return self.hist.session(10)
 
 

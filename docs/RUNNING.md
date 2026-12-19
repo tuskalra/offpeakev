@@ -49,7 +49,7 @@ journalctl --user -u offpeakev -f
 | | The charger |
 |---|---|
 | You stop it normally | gets its pause taken back at once |
-| It crashes, is killed, or the computer loses power | resumes by itself when the pause runs out: after 30 minutes, or what you set with `watchdog_minutes` or `failsafe_minutes`. OCPP: the pause has an end time. Home Assistant: the [watchdog timer](CHARGERS.md#2-the-watchdog) |
+| It crashes, is killed, or the computer loses power | resumes when the pause runs out: after 30 minutes, or what you set with `watchdog_minutes` or `failsafe_minutes`. OCPP: the pause has an end time, which the charger must respect. Home Assistant: the [watchdog timer](CHARGERS.md#2-the-watchdog) |
 | It cannot read the charger, or does not understand its state | the same: the pause is not renewed and runs out |
 | It starts again | it reads what it saved, checks the charger, and continues: energy already delivered still counts. After more than ten minutes it cannot know whether the car was driven. Then only what the charger's session meter shows counts. With a lifetime meter or no meter it starts from zero: rather too much than too little |
 

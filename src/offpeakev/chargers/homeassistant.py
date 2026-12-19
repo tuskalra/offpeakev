@@ -145,8 +145,10 @@ class HomeAssistantCharger:
         raw = await self._entity(self.status_entity)
         status = self.map_status(raw)
         power = session = None
+        stale = False
         if self.power_entity:
-            v = self._num(await self._entity(self.power_entity))
+            data = await self._read(self.power_entity)
+            v, stale = self._num(str(data.get("state"))), self._old(data)
             if v is not None:
                 power = v / self._kilo["power_unit"]
         if self.energy_entity:
@@ -154,7 +156,15 @@ class HomeAssistantCharger:
             if v is not None:
                 session = v / self._kilo["energy_unit"]
         detail = f"status entity says {raw!r}" + ("" if status != Status.UNKNOWN else " (not in status_map)")
-        return ChargerState(status, self.clock.now(), power, session, detail)
+        return ChargerState(status, self.clock.now(), power, session, detail, stale)
+
+    def _old(self, data: dict) -> bool:
+        """Home Assistant keeps showing the last value of a sensor that has gone quiet."""
+        try:
+            last = datetime.fromisoformat(data.get("last_reported") or data["last_updated"])
+            return self.clock.now() - last > timedelta(minutes=5)
+        except (KeyError, TypeError, ValueError):
+            return False
 
     async def check(self) -> list[str]:
         """Problems with the entities that state() does not read. Used by `offpeakev check`."""

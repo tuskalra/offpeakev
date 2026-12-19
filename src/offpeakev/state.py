@@ -60,6 +60,7 @@ class State:
     progress_at: str | None = None  # last time energy flowed
     meter_changed_at: str | None = None  # last time the energy counter moved (some update only every few minutes)
     estimated_kwh: float = 0.0  # part of the ledger that is estimated, until the counter is readable again
+    guessed_kwh: float = 0.0  # the part of that for which there was no fresh reading at all
     rate_at: str | None = None  # start of the current power measurement from the energy counter
     rate_kwh: float = 0.0
     observed_kw: float | None = None
@@ -111,7 +112,8 @@ class StateStore:
             for t in st.trips:
                 Trip.load(t)
             for w in st.sticky:
-                w["code"], w["message"], w["severity"]
+                if not all(isinstance(w[k], str) for k in ("code", "message", "severity", "until", "goal")):
+                    raise ValueError("unusable warning")
             stamps = [
                 st.last_tick,
                 st.commanded_at,

@@ -12,6 +12,7 @@ from .base import ChargerError
 
 class SimulatedCharger:
     name = "simulated"
+    session_meter = True
 
     def __init__(
         self,

@@ -14,7 +14,7 @@ A misspelled setting is an error, so a typo can never silently switch off someth
 |---|---|---|
 | `provider` | `elprisetjustnu` | `elprisetjustnu` (SE1-SE4), `awattar` (DE, AT), `entsoe` (own token), `static` |
 | `zone` | `SE3` | Price zone. For `entsoe`: e.g. `FI`, `NO1`, `DK1`, `NL`, `DE_LU`, or a 16-character EIC code |
-| `currency` | `SEK` | `SEK` or `EUR` for elprisetjustnu; a label for the others, which deliver EUR |
+| `currency` | what the provider delivers | `SEK` or `EUR` for elprisetjustnu; for the others, which deliver EUR, only a label: set it if you use `multiplier` to convert |
 | `multiplier`, `add` | `1.0`, `0.0` | What you pay = feed × multiplier + add, for VAT, markup and grid fee per kWh |
 | `refresh_minutes` | `30` | How often to fetch |
 | `token_env` | `ENTSOE_TOKEN` | Name of the environment variable with your ENTSO-E token |
@@ -36,7 +36,7 @@ energy meter), uses the lower of the two, and replans every minute with what has
 | `ready_by` | `07:00` | Local time |
 | `energy_kwh` | `10` | Most energy to add by then. The car stops by itself when full, so round up |
 | `must_reach` | `false` | `true`: goes above `price_cap` if it must, and a miss is a critical warning |
-| `target_percent` | off | Charge to this battery %. Needs `[car]`. If the sensor drops out, its last value counts; if there is none, `energy_kwh` is used, with a warning |
+| `target_percent` | off | Charge to this battery %. Needs `[car]`. If the sensor drops out, its last value counts until the car is unplugged; after that `energy_kwh` is used, with a warning, so set it too |
 | `trip_window_hours` | `36` | Trips are bought within this many hours before they start. Does not change the daily goal |
 
 ## [[trip]] and [calendar]

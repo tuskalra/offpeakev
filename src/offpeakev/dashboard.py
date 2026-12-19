@@ -90,9 +90,10 @@ class History:
         self.last_at: datetime | None = None
         self.last_total: float | None = None
         self.charged_in: dict[datetime | None, float] = {}  # slot: hours seen charging since the ledger last moved
+        self.was_charging = False
 
     def _new_session(self) -> None:
-        self.plugged_at, self.unpriced = None, 0.0
+        self.plugged_at, self.unpriced, self.was_charging = None, 0.0, False
         self.session_kwh, self.charged_in = {}, {}
 
     def update(self, ctl, res) -> None:
@@ -113,7 +114,9 @@ class History:
         if status not in NO_PLUG and self.plugged_at is None:
             self.plugged_at = now
         cur = next((s.start for s in self.slots.values() if s.start <= now < s.end), None)
-        if status == Status.CHARGING and away <= GAP:
+        was, charging = self.was_charging, status == Status.CHARGING
+        self.was_charging = charging and res.action != "stop"
+        if (was or charging) and away <= GAP:
             if away > timedelta(0):
                 self._charged_between(now - away, now)
             elif not self.charged_in:

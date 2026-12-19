@@ -47,6 +47,7 @@ class ChargerState:
     power_kw: float | None = None
     session_kwh: float | None = None  # energy delivered in the current plug-in session, if the charger reports it
     detail: str = ""
+    stale: bool = False  # `power_kw` is an old reading: the charger sent nothing new for minutes
 
 
 @dataclass(frozen=True)
