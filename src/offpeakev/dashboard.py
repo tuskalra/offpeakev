@@ -106,12 +106,14 @@ class History:
             self.unpriced += self.session_kwh.pop(k)
         self.kwh = {k: v for k, v in self.kwh.items() if k in self.slots}
 
+        if res.charger is None or res.charger.status == Status.UNKNOWN:
+            return  # nobody knows what it did; the next reading says how long that was
         away = now - self.last_at if self.last_at else timedelta(0)
         total, before = ctl.state.total_kwh, self.last_total
         if away > FORGET:  # it may have been another drive, or weeks with the dashboard switched off
             self._new_session()
             before = None
-        status = res.charger.status if res.charger else Status.UNKNOWN
+        status = res.charger.status
         if status not in NO_PLUG and self.plugged_at is None:
             self.plugged_at = now
         cur = next((s.start for s in self.slots.values() if s.start <= now < s.end), None)

@@ -511,19 +511,22 @@ class Controller:
             st.unplugged_since = st.unplugged_since or _iso(now)
             return
         if not st.plugged:  # new plug-in session
-            left = datetime.fromisoformat(st.unplugged_since) if st.unplugged_since else now
-            self._start_over(soc_from=max(left, now - timedelta(minutes=15)))
+            self._start_over()
             st.plugged, st.owned, st.unplugged_since = True, True, None
             st.progress_at, st.commanded_at = _iso(now), None
         elif gap > GAP and st.full:
             st.full = st.not_woken = st.wake_tried = False  # it may have been driven while we could not look
-        # Some counters start at zero each time charging is switched on or off. If it happens without our doing, or while
-        # we were not looking, it is another session and maybe another car.
+        # A session counter that falls means another session, maybe with another car. Some chargers also start counting at
+        # zero when charging is switched on or off. One fall right after our own command can be either, so it counts as
+        # another car; from the second one on we know that this charger works like that.
         two_looks = timedelta(seconds=2 * cfg.safety.tick_seconds)
-        ours = st.commanded_at and _since(st.commanded_at, now) <= max(two_looks, timedelta(minutes=3))
-        unseen = gap > timedelta(minutes=3) and gap > two_looks
         fell = None not in (cs.session_kwh, st.last_session_kwh) and cs.session_kwh < st.last_session_kwh - 0.05
-        if fell and (unseen or not ours):
+        if fell and gap <= max(two_looks, timedelta(minutes=3)) and st.commanded_at:
+            if _since(st.commanded_at, now) <= max(two_looks, timedelta(minutes=3)):
+                if st.commanded == "on" or not charging:  # charging although we just paused: plugged in again
+                    st.counter_restarts += 1
+                    fell = st.counter_restarts < 2
+        if fell:
             st.commanded = st.commanded_at = st.manual_since = None  # plugged in again meanwhile: a new session
             st.owned, st.estimated_kwh, st.guessed_kwh, st.unmetered_kwh = True, 0.0, 0.0, 0.0
             self._start_over()
@@ -569,10 +572,14 @@ class Controller:
                     delta = 0.0
                 else:
                     st.total_kwh -= st.estimated_kwh  # the counter includes what we had to guess
-                st.estimated_kwh = st.guessed_kwh = st.unmetered_kwh = 0.0
+                late = st.unmetered_kwh - delta if prev is not None else 0.0
+                st.unmetered_kwh = min(max(0.0, late), self._rate(cs) / 2)  # some meters report old readings
+                st.estimated_kwh = st.guessed_kwh = 0.0
                 st.last_session_kwh, st.meter_changed_at = cs.session_kwh, _iso(now)
             elif charging:  # a slow meter: this will show up later, and a goal that opens now did not get it
-                st.unmetered_kwh += (cs.power_kw if cs.power_kw is not None else cfg.charger.power_kw) * dt_h
+                st.unmetered_kwh += self._rate(cs) * dt_h
+            elif st.commanded_at and _since(st.commanded_at, now) > timedelta(minutes=30):
+                st.unmetered_kwh = 0.0  # it would have arrived by now
             st.total_kwh += delta
         elif charging and flowed:
             kw = cs.power_kw if cs.power_kw is not None else cfg.charger.power_kw * cfg.safety.power_derate
@@ -585,10 +592,10 @@ class Controller:
             # Nobody looked, so the car may have been driven and plugged in again. Since it was last plugged in, it
             # cannot have received more than the session counter shows. Without such a counter: count from zero.
             sure = cs.session_kwh if cs.session_kwh is not None and not st.lifetime_meter else 0.0
-            self._start_over(sure, st.last_tick and datetime.fromisoformat(st.last_tick))
+            self._start_over(sure)
         for rec in st.goals.values():  # a corrected estimate may have lowered the ledger
             rec.baseline = min(rec.baseline, st.total_kwh + st.unmetered_kwh)
-        if st.guessed_kwh > 0.1:
+        if st.guessed_kwh > (0 if cs.power_kw is not None else 0.1):
             # Expected with a charger that has no readings at all, and then the owner knows. A reading that stopped is news.
             text = f"{st.guessed_kwh:.1f} kWh is a guess, because the charger sends no new readings. Check the car"
             warns.append(Warn("ENERGY_ESTIMATED", text, "warning" if cs.power_kw is not None else "info"))
@@ -603,11 +610,16 @@ class Controller:
                 st.pause_confirmed = True
         self._observe_power(cs, now, delta)
 
-    def _start_over(self, sure: float = 0.0, soc_from: datetime | None = None) -> None:
-        """The car may have been driven: only `sure` kWh is certain to be in it. A battery % read before `soc_from` is
-        not true any more."""
+    def _rate(self, cs: ChargerState) -> float:
+        if cs.power_kw:
+            return cs.power_kw
+        return min(self.cfg.charger.power_kw, self.state.observed_kw or self.cfg.charger.power_kw)
+
+    def _start_over(self, sure: float = 0.0) -> None:
+        """The car may have been driven since we last looked: only `sure` kWh is certain to be in it, and a battery %
+        from before that moment is not true any more."""
         st = self.state
-        st.soc_from = _iso(soc_from or self.clock.now())
+        st.soc_from = st.last_readable
         st.goals = {k: rec for k, rec in st.goals.items() if not rec.live}
         for rec in st.goals.values():
             rec.baseline = max(rec.baseline, st.total_kwh - sure)

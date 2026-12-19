@@ -45,6 +45,14 @@ STATUS = {
 FRESH = timedelta(minutes=4)  # a power reading older than this may no longer be true
 
 
+def _time(v) -> datetime | None:
+    try:
+        d = datetime.fromisoformat(v)
+        return d if d.tzinfo else d.replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        return None
+
+
 def _z(d: datetime) -> str:
     return d.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -261,7 +269,7 @@ class OcppCharger:
         if tx is not None and self._tx is None:
             self._tx = tx  # we restarted in the middle of a transaction
         phases: dict[str, float] = {}
-        total = None
+        total, measured = None, self.clock.now()
         for mv in meter_value:
             for sv in mv.get("sampled_value", []):
                 try:
@@ -281,13 +289,14 @@ class OcppCharger:
                         self._register_start = self._register
                 elif kind == "Power.Active.Import":
                     kw = val if unit == "kW" else val / 1000
+                    measured = min(measured, _time(mv.get("timestamp")) or measured)
                     if phase:
                         phases[phase] = kw
                     else:
                         total = kw
         if total is not None or phases:
             self._power = total if total is not None else sum(phases.values())
-            self._power_at = self.clock.now()
+            self._power_at = measured  # some chargers send their readings late
 
     # ---- charger interface --------------------------------------------------------------------------------------------
     async def state(self) -> ChargerState:

@@ -113,14 +113,14 @@ hardware, please tell us how it went with the **Charger report** issue form. A f
 .venv/bin/offpeakev run       # does it (with the pretend charger, until you set up yours)
 ```
 
-1. Set up your charger: [docs/CHARGERS.md](docs/CHARGERS.md). For Home Assistant that includes a small watchdog,
-   without which offpeakev refuses to start.
+1. Set up your charger: [docs/CHARGERS.md](docs/CHARGERS.md). For Home Assistant that includes a small watchdog:
+   a timer, without which offpeakev refuses to start, and an automation that you have to test yourself.
 2. Set your times, kWh and price zone: [docs/CONFIG.md](docs/CONFIG.md).
 3. Keep it running, with Docker or systemd, and know when it stops: [docs/RUNNING.md](docs/RUNNING.md).
 
 **You stay in charge.** `offpeakev boost --hours 2` charges now, `hold --hours 6` pauses, `release` clears both. A charge
 you start yourself in the charger's app is left alone until it stops, for at most six hours (`manual_max_hours`).
-To go back to normal, stop offpeakev: it takes back its pause and your charger works as before.
+To go back to normal, stop offpeakev: it asks the charger to resume, and your charger works as before.
 
 ## When things go wrong
 
@@ -130,7 +130,7 @@ software that depends on your charger obeying, so look at the first nights and s
 | Situation | What it does |
 |---|---|
 | offpeakev crashes or loses power while the charger is paused | The pause is made to run out by itself, after 30 minutes unless you change that. With Home Assistant an automation you add does this. [How, and how to test it on yours](docs/RUNNING.md#what-happens-when-it-stops) |
-| offpeakev is stopped normally | Takes back its pause. If the charger does not answer, the pause runs out as above |
+| offpeakev is stopped normally | Asks the charger to resume. If that is ignored, the pause runs out as above |
 | offpeakev starts again | Continues where it was. Energy already delivered still counts, unless the car may have been driven meanwhile |
 | Charger unreachable, faulty, or in a state it does not know | Sends nothing and warns. A pause already sent runs out |
 | Prices unavailable | Charges now and warns, whatever your price cap. Change with `on_no_prices = "wait"` |

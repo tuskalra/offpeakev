@@ -48,7 +48,8 @@ For a current limit instead of a switch: `control = "current"`, `control_entity 
 ### 2. The watchdog
 A switch that is off stays off. If offpeakev or its computer died while your car was paused, the car would stay
 uncharged, so offpeakev refuses to start without this safety net. It restarts a timer in Home Assistant for as long as
-it wants the car paused. If it dies, the timer runs out and Home Assistant switches charging back on. The timer is not stopped when charging
+it wants the car paused. If it dies, the timer runs out and the automation below switches charging back on. offpeakev checks that the timer
+runs, but it cannot see whether you made the automation, or whether it works: try it, step 3. The timer is not stopped when charging
 resumes: it runs out and switches on what is already on.
 
 1. In Home Assistant: Settings, Devices & services, Helpers, Create helper, **Timer**. Name it `offpeakev` and tick

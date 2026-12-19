@@ -6,13 +6,14 @@ import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as NS
 
 import pytest
 
 from offpeakev import cli, http
 from offpeakev import config as cfgmod
 from offpeakev.build import build_charger
-from offpeakev.calendar import parse_ics
+from offpeakev.calendar import Trip, parse_ics
 from offpeakev.cars.ha_sensor import HaSensorCar
 from offpeakev.chargers.base import ChargerError
 from offpeakev.chargers.homeassistant import HomeAssistantCharger
@@ -794,21 +795,23 @@ def test_unplugging_gets_through_when_the_meter_fails(tmp_path):
     assert swapped(tmp_path, meter_fails=True) >= 1.9
 
 
-def test_a_counter_that_restarts_when_we_resume_is_the_same_car(tmp_path):
-    rig = Rig(tmp_path, prices=[1, 9, 1, 1], schedule={"ready_by": "22:00", "energy_kwh": 10})
-    real, since = rig.sim.state, {"kwh": 0.0}
+def test_a_counter_that_restarts_when_we_resume_is_learned(tmp_path):
+    """The first time it could be another car. After that this charger is known to count from each resume."""
+    rig = Rig(tmp_path, prices=[1, 9] * 6, schedule={"ready_by": "02:00", "energy_kwh": 20})
+    real, start, since = rig.sim.state, rig.sim.start, {"kwh": 0.0}
 
     async def state():
         s = await real()
         return replace(s, session_kwh=s.session_kwh - since["kwh"])
 
-    async def start(go=rig.sim.start):
+    async def resume():
         since["kwh"] = rig.sim.session_kwh
-        await go()
+        await start()
 
-    rig.sim.state, rig.sim.start = state, start
-    rig.run(4)
-    assert since["kwh"] > 0 and rig.sim.total_kwh == pytest.approx(10, abs=0.3)
+    rig.sim.state, rig.sim.start = state, resume
+    rig.run(7.5)
+    first = 7  # bought again once
+    assert rig.ctl.state.counter_restarts >= 2 and rig.sim.total_kwh == pytest.approx(20 + first, abs=0.5)
 
 
 def test_a_lifetime_meter_that_is_almost_right_adds_nothing(tmp_path):
@@ -868,3 +871,124 @@ def test_damaged_ids_in_the_memory_do_not_stop_the_charging(tmp_path, what):
     rig.store.path.write_text(json.dumps(raw))
     rig.boot()
     assert "error" not in rig.tick().reason and "error" not in rig.tick().reason
+
+
+def test_a_swap_right_after_a_pause_is_another_car(tmp_path):
+    rig = Rig(tmp_path, prices=[1, 9, 9, 1, 1, 1], safety={"tick_seconds": 300}, **trip(10, "2026-12-19T23:00"))
+    for minute in range(360):
+        if minute == 63:
+            assert rig.sim.paused
+            rig.sim.unplug()
+            rig.sim.plug_in()
+        if minute % 5 == 0:
+            rig.tick()
+        rig.clock.advance(60)
+    assert rig.sim.session_kwh >= 9.9
+
+
+# ---- fifth outside check ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("swap", [21, 26, 31])
+def test_a_swap_while_paused_is_another_car(tmp_path, swap):
+    rig = Rig(tmp_path, prices=[1] * 17, safety={"tick_seconds": 300}, **trip(2, "2026-12-20T07:00"))
+    for minute in range(120):
+        if minute == swap:
+            assert rig.sim.paused
+            rig.sim.unplug()
+            rig.sim.plug_in()
+            rig.sim.paused = True  # the switch stays off
+        if minute % 5 == 0:
+            rig.tick()
+        rig.clock.advance(60)
+    assert rig.sim.session_kwh >= 1.9
+
+
+def test_a_battery_reading_from_the_start_of_the_drive_is_not_believed(tmp_path):
+    class Car:
+        read_at = None
+
+        async def battery_percent(self):
+            return 81
+
+    car = Car()
+    rig = Rig(
+        tmp_path,
+        sim={"soc": 0.81},
+        prices=[1] * 30,
+        car=car,
+        car_table={"adapter": "ha_sensor", "battery_kwh": 60},
+        schedule={"target_percent": 80, "must_reach": True, "energy_kwh": 10, "ready_by": "23:00"},
+    )
+    rig.run(0.25)
+    rig.sim.unplug()
+    car.read_at = rig.clock.now() + timedelta(seconds=1)
+    rig.run(0.2)
+    rig.sim.drive(3)
+    rig.sim.plug_in()
+    rig.run(3)
+    assert rig.sim.session_kwh >= 9.9 and "CAR_SOC_UNKNOWN" in rig.seen
+
+
+def test_a_meter_that_reports_late_does_not_pay_a_new_trip(tmp_path):
+    rig = Rig(
+        tmp_path,
+        prices=[1, 1, 1],
+        schedule={"ready_by": "20:00", "energy_kwh": 4.5, "trip_window_hours": 1},
+        trip=[{"ready_by": "2026-12-19T19:30", "energy_kwh": 3}],
+        sim={"max_kw": 6},
+        charger={"power_kw": 6},
+    )
+    real, shown = rig.sim.state, []
+
+    async def state():
+        s = await real()
+        shown.append(s.session_kwh)
+        return replace(s, session_kwh=shown[0 if minute < 30 else 15 if minute < 45 else minute // 15 * 15])
+
+    rig.sim.state = state
+    for minute in range(91):  # noqa: B007 - `state` reads it
+        rig.tick()
+        if minute == 30:
+            before = rig.sim.total_kwh
+        rig.clock.advance(60)
+    assert rig.sim.total_kwh - before >= 2.9
+
+
+def test_ocpp_readings_keep_the_time_they_were_taken():
+    ocpp = pytest.importorskip("offpeakev.chargers.ocpp")
+
+    async def go():
+        clock = FakeClock(at(2026, 12, 19, 18))
+        box = ocpp.OcppCharger(clock, "box")
+        box._session = NS(call=lambda *a, **k: asyncio.sleep(0))
+        box.seen_status(1, "Charging", "NoError")
+        sample = [{"value": "7000", "measurand": "Power.Active.Import", "unit": "W"}]
+        out = []
+        for age in (0, 9):
+            when = (clock.now() - timedelta(minutes=age)).isoformat()
+            box.seen_meter(1, [{"timestamp": when, "sampled_value": sample}], 7)
+            out.append((await box.state()).stale)
+        return out
+
+    assert asyncio.run(go()) == [False, True]
+
+
+def test_energy_during_an_outage_gets_no_made_up_price(tmp_path):
+    rig = Rig(tmp_path, prices=[1, 10, 10], charger={"power_kw": 6}, sim={"max_kw": 6}, **trip(11))
+    history = History()
+    for minute in range(101):
+        if minute == 30:
+            rig.sim.fail_next(40)
+        history.update(rig.ctl, rig.tick())
+        rig.clock.advance(60)
+    seen = history.session(6)
+    assert seen["unpriced"] == pytest.approx(4, abs=0.3) and seen["cost"] == pytest.approx(3 * 1 + 2.9 * 10, abs=1)
+
+
+@pytest.mark.parametrize("bad", [{"energy_kwh": []}, {"percent": 80}, {"energy_kwh": None}, {"energy_kwh": True}])
+def test_a_damaged_trip_is_not_loaded(bad):
+    good = {"id": "a", "start": "2026-12-19T20:00:00+01:00", "energy_kwh": 2, "percent": None, "label": "x"}
+    assert Trip.load(good).energy_kwh == 2
+    with pytest.raises(ValueError):
+        Trip.load(good | bad)

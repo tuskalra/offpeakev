@@ -33,7 +33,8 @@ class Trip:
         trip = cls(**{**d, "start": datetime.fromisoformat(d["start"])})
         if not isinstance(trip.id, str) or not isinstance(trip.label, str):
             raise ValueError("not a usable trip")
-        if trip.start.tzinfo is None or not isinstance(trip.energy_kwh or trip.percent, (int, float)):
+        amounts = [x for x in (trip.energy_kwh, trip.percent) if x is not None]
+        if trip.start.tzinfo is None or len(amounts) != 1 or type(amounts[0]) not in (int, float) or amounts[0] <= 0:
             raise ValueError("not a usable trip")
         return trip
 

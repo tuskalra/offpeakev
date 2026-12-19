@@ -36,7 +36,7 @@ energy meter), uses the lower of the two, and replans every minute with what has
 | `ready_by` | `07:00` | Local time |
 | `energy_kwh` | `10` | Most energy to add by then. The car stops by itself when full, so round up |
 | `must_reach` | `false` | `true`: goes above `price_cap` if it must, and a miss is a critical warning |
-| `target_percent` | off | Charge to this battery %. Needs `[car]`. If the sensor drops out, its last value counts until the car is unplugged; after that, until the car reports again, `energy_kwh` is used, with a warning, so set it too |
+| `target_percent` | off | Charge to this battery %. Needs `[car]`. If the sensor drops out, its last value counts until the car is unplugged; after that, until the car reports again while plugged in, `energy_kwh` is used, with a warning, so set it too |
 | `trip_window_hours` | `36` | Trips are bought within this many hours before they must be ready. Does not change the daily goal |
 
 ## [[trip]] and [calendar]
@@ -62,7 +62,7 @@ works too. Try it without any setup: `offpeakev demo --trip`.
 | The text is mistyped, e.g. `offpeakev: 40` | Skipped, with a warning |
 | The calendar cannot be read, or is suddenly a sign-in page | Trips already known are kept, also after a restart, with a warning |
 | The trip needs more than there is time for | A warning at once, and it charges as much as it can |
-| I charged, drove, and plugged in again before the trip | The count starts again, because that energy is gone. Any unplugging offpeakev sees counts: it may be another car. It looks once per `tick_seconds`; a swap in between is noticed only if the charger has a session energy meter or speaks OCPP |
+| I charged, drove, and plugged in again before the trip | The count starts again, because that energy is gone. Any unplugging offpeakev sees counts: it may be another car. It looks once per `tick_seconds`; a swap in between can be noticed only if the charger has a session energy meter or speaks OCPP. If that meter also starts at zero whenever charging is paused or resumed, a swap right then goes unnoticed |
 | It is already less than `buffer_minutes` before I leave | It charges until the event starts, and warns that the car was not ready in time |
 
 The calendar is only read, never written.
@@ -71,7 +71,7 @@ A private calendar link is a password: anyone who has it can read your calendar.
 you (`init` creates it that way).
 
 Energy charged while a trip and the daily goal are both open counts for both. A trip opens `trip_window_hours` before it must be
-ready (its start minus `buffer_minutes`); what was charged earlier does not count for it.
+ready (its start minus `buffer_minutes`); what was charged earlier does not count for it. With a meter that reports late this is an estimate, on the high side.
 
 ## [safety]
 | Setting | Default | Meaning |
