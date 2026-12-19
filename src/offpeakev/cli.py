@@ -198,11 +198,12 @@ async def cmd_run(args) -> int:
     board = hist = None
     if cfg.dashboard.enabled:
         try:
+            hist = History(cfg.state_path / "history.json")
             board = Dashboard(cfg.dashboard)
             board.start()
-            hist = History(cfg.state_path / "history.json")
             log.info("dashboard: %s", board.url)
-        except OSError as e:  # a picture is never worth an uncharged car
+        except Exception as e:  # noqa: BLE001 - a picture is never worth an uncharged car
+            board = None
             log.warning("no dashboard, port %s: %s", cfg.dashboard.port, e)
     start = getattr(charger, "start_server", None)
     if start:
@@ -226,6 +227,10 @@ async def cmd_run(args) -> int:
         await charger.close()
         if board:
             board.close()
+            try:
+                hist.save(ctl.store)
+            except Exception:  # noqa: BLE001
+                log.debug("history not saved", exc_info=True)
     return 0
 
 

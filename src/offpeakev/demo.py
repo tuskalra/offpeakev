@@ -44,7 +44,8 @@ async def run_demo(
         frames: list[dict] = []
         code, doc = await _run(Path(d), live_zone, soc, energy, trip, plug_in, out, frames)
     if doc and (html or show):
-        target = Path(html) if html else Path(tempfile.mkdtemp(prefix="offpeakev-")) / "night.html"
+        # not in a temporary folder: some browsers (Firefox on Ubuntu) cannot read those
+        target = Path(html or "offpeakev-night.html")
         target.write_text(page(doc), encoding="utf-8")
         out(f"\nThe night as a picture: {target.resolve()}")
         if show and not webbrowser.open(target.resolve().as_uri()):

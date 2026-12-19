@@ -3,14 +3,19 @@ import http.client
 import json
 import re
 import socket
-from datetime import datetime, timedelta
+import threading
+import time
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace as NS
 
 import pytest
 
-from offpeakev import cli
+from offpeakev import cli, dashboard
 from offpeakev.config import ConfigError, DashboardCfg, from_dict
 from offpeakev.dashboard import Dashboard, History, live_document, naive_cost, page
 from offpeakev.demo import run_demo
+from offpeakev.model import Status
 
 from .conftest import TZ, hourly
 from .test_controller import Rig
@@ -138,6 +143,141 @@ def test_unplugging_starts_a_new_sum(tmp_path):
     assert f["headline"] == "No car plugged in" and f["session"]["kwh"] == 0 and not f["plugged"]
 
 
+class Feed:
+    """Drives History on its own: what the meter says, whether it charges, and when anybody looked."""
+
+    def __init__(self, hist, prices):
+        self.hist, self.now = hist, datetime(2026, 12, 19, 18, tzinfo=UTC)
+        self.ctl = NS(slots=hourly(self.now, prices), state=NS(total_kwh=0.0), store=NS(write_history=lambda d: None))
+
+    def look(self, kwh=0.0, minutes=1, status=Status.CHARGING):
+        self.now += timedelta(minutes=minutes)
+        self.ctl.state.total_kwh += kwh
+        self.hist.update(self.ctl, NS(now=self.now, charger=NS(status=status)))
+        return self.hist.session(10)
+
+
+def test_energy_nobody_saw_is_not_given_a_price():
+    f = Feed(History(), [1] * 48)
+    f.look()
+    assert f.look(1)["kwh"] == 1
+    s = f.look(40, minutes=390)
+    assert (s["kwh"], s["unpriced"], s["cost"], s["at_once"]) == (1, 40, 1, None)
+    s = f.look(40, minutes=24 * 60)  # perhaps another drive in between: start again
+    assert (s["kwh"], s["unpriced"]) == (0, 0)
+
+
+def test_a_meter_that_moves_once_an_hour_pays_the_right_prices():
+    f = Feed(History(), [0.2, 3, 3])
+    f.look()
+    for _ in range(58):
+        f.look()
+    for _ in range(3):
+        f.look(status=Status.SUSPENDED_BY_CHARGER)
+    s = f.look(7, status=Status.SUSPENDED_BY_CHARGER)  # now in the expensive hour
+    assert s["kwh"] == pytest.approx(7) and s["cost"] == pytest.approx(1.4)
+
+
+def test_energy_without_a_known_price_is_counted_apart():
+    f = Feed(History(), [1])
+    f.look()
+    f.look(2)
+    s = f.look(3, minutes=5) and [f.look(1, minutes=5) for _ in range(13)][-1]
+    assert s["kwh"] + s["unpriced"] == pytest.approx(18) and s["unpriced"] > 0 and s["at_once"] is None
+
+
+def test_a_corrected_estimate_is_taken_back():
+    f = Feed(History(), [1] * 5)
+    f.look()
+    for _ in range(90):
+        f.look(0.3)
+    s = f.look(-15)
+    assert s["kwh"] == pytest.approx(12) and sum(f.hist.kwh.values()) == pytest.approx(12)
+
+
+def test_a_car_plugged_in_for_days_keeps_its_sum():
+    f = Feed(History(), [1] * 96)
+    f.look()
+    for _ in range(70 * 12):
+        s = f.look(0.05, minutes=5)
+    assert s["kwh"] == pytest.approx(42) and s["at_once"] == pytest.approx(42)
+
+
+def test_replugging_in_the_same_hour_starts_at_zero():
+    f = Feed(History(), [1] * 3)
+    f.look()
+    f.look(3)
+    f.look(status=Status.UNPLUGGED)
+    f.look()
+    assert f.look(0.1)["kwh"] == pytest.approx(0.1)
+
+
+def test_compares_at_the_speed_of_the_car(tmp_path):
+    rig, hist, docs = night(tmp_path, 1)
+    res, seen = rig.tick(), []
+    hist.session = lambda kw: seen.append(kw) or {}
+    for observed, want in ((3.7, 3.7), (None, 11.0), (50, 11.0)):
+        rig.ctl.cfg.charger.power_kw, rig.ctl.state.observed_kw = 11.0, observed
+        dashboard.frame(rig.ctl, res, hist)
+        assert seen[-1] == want
+
+
+def test_headlines_tell_the_truth(tmp_path):
+    rig = Rig(tmp_path)
+    res = rig.tick()
+    head = lambda: dashboard.headline(rig.ctl, res)  # noqa: E731
+    open_goal = any(g["remaining_kwh"] > 0.05 for g in res.goals)
+    assert open_goal and head() == "Pausing"  # plugged in by hand in an expensive hour
+    res.charger = replace(res.charger, status=Status.SUSPENDED_BY_CHARGER)
+    res.plan.allocations.clear()
+    res.prices_ok = False
+    assert head() == "Waiting for prices"
+    until = (res.now + timedelta(hours=3)).isoformat()
+    rig.ctl.store.override_path.write_text(json.dumps({"hold_until": until}))
+    assert head().startswith("On hold until ")
+    rig.ctl.store.override_path.unlink()
+    res.charger, rig.ctl.state.commanded = replace(res.charger, status=Status.CHARGING), "off"
+    res.action = "none"
+    assert head() == "Pausing"
+    rig.ctl.state.manual_since = res.now.isoformat()
+    assert head() == "Charging now"
+
+
+def test_slow_clients_cannot_use_up_the_computer(board, monkeypatch):
+    before = threading.active_count()
+    conns = [socket.create_connection(board.server.server_address) for _ in range(60)]
+    try:
+        for c in conns:
+            try:
+                c.sendall(b"GET / HTTP/1.1\r\n")
+            except OSError:
+                pass  # already sent away
+        time.sleep(0.5)
+        assert threading.active_count() - before <= 2 * dashboard.CLIENTS + 1
+    finally:
+        for c in conns:
+            c.close()
+    for _ in range(50):  # and afterwards it answers again
+        try:
+            if get(board)[0] == 200:
+                break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        pytest.fail("the dashboard did not come back")
+
+
+def test_a_trickling_client_is_cut_off(board, monkeypatch):
+    monkeypatch.setattr(dashboard, "PATIENCE", 0.5)
+    with socket.create_connection(board.server.server_address, timeout=5) as c:
+        start = time.monotonic()
+        with pytest.raises(OSError):
+            while time.monotonic() - start < 5:
+                c.sendall(b"G")
+                time.sleep(0.1)
+        assert time.monotonic() - start < 3
+
+
 def test_demo_saves_the_night(tmp_path):
     out = tmp_path / "night.html"
     lines = []
@@ -152,7 +292,8 @@ def test_demo_saves_the_night(tmp_path):
     assert doc["frames"][0]["goals"][0]["label"] == "Drive to the cabin"
 
 
-def test_demo_show_opens_the_browser(monkeypatch, capsys):
+def test_demo_show_opens_the_browser(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
     seen = []
     monkeypatch.setattr("webbrowser.open", lambda u: seen.append(u) or False)
     assert cli.main(["demo", "--show"]) == 0

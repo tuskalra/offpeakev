@@ -108,7 +108,7 @@ Without this, warnings are only in the log and in `status.json`, where nobody lo
 ## [dashboard], optional
 | Setting | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Show the [dashboard](RUNNING.md#the-dashboard) while `offpeakev run` is running |
+| `enabled` | `false`, but `offpeakev init` writes `true` | Show the [dashboard](RUNNING.md#the-dashboard) while `offpeakev run` is running |
 | `host` | `127.0.0.1` | This computer only. `0.0.0.0` lets everyone on your home network look |
 | `port` | `8321` | |
 | `allowed_names` | none | Other names you reach it by, such as `["pi.home"]`. Addresses and this computer's own name always work |

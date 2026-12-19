@@ -11,6 +11,9 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     volumes: ["./data:/data"]
-    ports: ["127.0.0.1:8321:8321"] # this computer only; write "8321:8321" to open it to your home network
-    environment:
-      HA_TOKEN: ${HA_TOKEN:-}
+    ports:
+      - "127.0.0.1:8321:8321" # this computer only; write "8321:8321" to open it to your home network
+      # - "9000:9000" # for a charger that calls in with OCPP
+    env_file: # your tokens, under the names your config.toml uses
+      - path: .env
+        required: false

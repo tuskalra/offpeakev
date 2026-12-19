@@ -14,7 +14,8 @@ docker compose up -d
 docker compose logs -f
 ```
 Your settings and its memory are in `data/`. Tokens go in `.env`, such as `HA_TOKEN=...`. To see the dashboard, add
-`host = "0.0.0.0"` under `[dashboard]` in `data/config.toml`, then `docker compose restart`. After `git pull`, update with
+`host = "0.0.0.0"` under `[dashboard]` in `data/config.toml`, then `docker compose restart`. After a change in `.env`, run `docker compose up -d`
+instead. Inside a container names ending in `.local` usually do not work: write the IP address of Home Assistant in `url`. After `git pull`, update with
 `docker compose up -d --build`.
 
 ## The dashboard
@@ -26,7 +27,7 @@ Then open <http://localhost:8321>. It only shows, it cannot change anything, and
 
 To see it on your phone, set `host = "0.0.0.0"` (with Docker also change the `ports` line in `compose.yaml`) and open
 `http://<address of this computer>:8321`. In the share menu, **Add to Home Screen** gives it an icon. If you reach it by a name of your
-own, list it: `allowed_names = ["pi.home"]`.
+own, or this is Docker and you use the name of the computer, list it: `allowed_names = ["pi.home", "raspberrypi.local"]`.
 
 There is no password: everyone on your home network can then see when you charge and what your trips are called. Never open
 this port to the internet.

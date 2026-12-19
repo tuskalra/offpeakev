@@ -148,10 +148,10 @@ function car(x,y,s,D,f){
   for(const wx of[-92,96]){c.fillStyle='#0c1030';c.beginPath();c.arc(wx,-26,32,0,7);c.fill();c.fillStyle=PAPER;c.beginPath();c.arc(wx,-26,15,0,7);c.fill()}
   c.restore();
 }
-let shown='';
+let shown='',skew=0;const serverNow=()=>Date.now()+skew; // by the clock of the computer that runs offpeakev
 function texts(){
   const f=doc.frames[at];if(!f)return;
-  const stale=live&&Date.now()-ms(f.now)>3e5,gone=live&&(stale||lost);
+  const stale=live&&serverNow()-ms(f.now)>Math.max(3e5,3e3*doc.every),gone=live&&(stale||lost);
   $('head').textContent=gone?'No news from offpeakev':f.headline;
   $('why').hidden=false;$('why').textContent=gone?`The last news is from ${day(f.now)} ${hm(f.now)}. If it has stopped, your charger starts again by itself.`:f.reason.charAt(0).toUpperCase()+f.reason.slice(1);
   $('clock').textContent=hm(f.now);$('pos').value=at;$('pos').setAttribute('aria-valuetext',hm(f.now));
@@ -159,9 +159,10 @@ function texts(){
   const w=$('warnings');w.replaceChildren(...f.warnings.filter(x=>x.severity!='info').map(x=>el('p',x.message.charAt(0).toUpperCase()+x.message.slice(1),'warn '+(x.severity=='critical'?'critical':''))));w.hidden=!w.children.length;
   const g=$('goals');g.replaceChildren(el('h2','Ready on time'));
   if(!f.goals.length)g.append(el('p',f.plugged?'Nothing more to charge.':'Plug in the car and the plan appears here.','muted'));
-  for(const x of f.goals){const d=el('div',null,'goal'),got=Math.max(0,x.of-x.left);d.append(el('p',`${got.toFixed(1)} of ${x.of.toFixed(1)} kWh`,'big'));const bar=el('div',null,'bar'),i=el('i');i.style.width=(x.of?got/x.of*100:100)+'%';bar.append(i);d.append(bar,el('p',`Before ${day(x.deadline)} ${hm(x.deadline)}`+(x.label.startsWith('daily')?'':`: ${x.label}`)));g.append(d)}
+  for(const x of f.goals){const d=el('div',null,'goal'),got=Math.max(0,x.of-x.left);if(x.live)d.append(el('p',`${x.left.toFixed(1)} kWh left`,'big'));else{d.append(el('p',`${got.toFixed(1)} of ${x.of.toFixed(1)} kWh`,'big'));const bar=el('div',null,'bar'),i=el('i');i.style.width=(x.of?got/x.of*100:100)+'%';bar.append(i);d.append(bar)}d.append(el('p',`Before ${day(x.deadline)} ${hm(x.deadline)}`+(x.label.startsWith('daily')?'':`: ${x.label}`)));g.append(d)}
   const m=$('money'),s=f.session;m.replaceChildren(el('h2','Paid for this charge'),el('p',money(s.cost),'big'));
-  if(s.at_once!=null&&s.kwh>.05){const save=s.at_once-s.cost;m.append(el('p',`${s.kwh.toFixed(1)} kWh. Charged straight away it would have been ${money(s.at_once)}${Math.abs(save)<.01*Math.abs(s.at_once)?', about the same.':save>0?`, ${money(save)} more.`:`, ${money(-save)} less.`}`))}else m.append(el('p','Nothing charged yet.','muted'));
+  if(s.at_once!=null&&s.kwh>.05){const save=s.at_once-s.cost;m.append(el('p',`${s.kwh.toFixed(1)} kWh. Charged straight away it would have been ${money(s.at_once)}${Math.abs(save)<.01*Math.abs(s.at_once)?', about the same.':save>0?`, ${money(save)} more.`:`, ${money(-save)} less.`}`))}else if(s.kwh+s.unpriced>.05)m.append(el('p',`For ${s.kwh.toFixed(1)} kWh.`));else m.append(el('p','Nothing charged yet.','muted'));
+  if(s.unpriced>.05)m.append(el('p',`${s.unpriced.toFixed(1)} kWh more was charged at a price we do not know.`));
   $('unit').textContent=doc.currency+' per kWh';
   $('rows').replaceChildren(...doc.slots.map(x=>{const r=el('tr');r.append(el('td',`${day(x[0])} ${hm(x[0])}`),el('td',x[2].toFixed(2)+(x[3]?' (guess)':'')),el('td',f.plan[x[0]]?f.plan[x[0]].toFixed(2):''),el('td',f.done[x[0]]?f.done[x[0]].toFixed(2):''));return r}));
 }
@@ -188,7 +189,7 @@ function stop(){playing=false;$('play').textContent=at>=doc.frames.length-1?'Pla
 function play(){if(at>=doc.frames.length-1)at=0;playing=true;$('play').textContent='Pause';requestAnimationFrame(step)}
 $('play').onclick=()=>playing?stop():play();
 $('pos').oninput=e=>{stop();at=+e.target.value;refresh();stop()};
-async function poll(){try{const r=await fetch('data.json',{cache:'no-store'}),d=await r.json();lost=!r.ok;if(d&&d.frames.length){doc=d;at=0;begin()}}catch(e){lost=true;if(doc)refresh();else $('head').textContent='No news from offpeakev'}setTimeout(poll,15000)}
+async function poll(){try{const r=await fetch('data.json',{cache:'no-store'}),d=await r.json();lost=!r.ok;const h=Date.parse(r.headers.get('date'));if(h)skew=h-Date.now();if(d&&d.frames.length){doc=d;at=0;begin()}}catch(e){lost=true;if(doc)refresh();else $('head').textContent='No news from offpeakev'}setTimeout(poll,15000)}
 if(live)poll();else{const quiet=matchMedia('(prefers-reduced-motion: reduce)').matches;if(quiet)at=doc.frames.length-1;begin();if(quiet)stop();else play()}
 </script>
 </body>
