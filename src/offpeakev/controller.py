@@ -403,7 +403,7 @@ class Controller:
             st.last_readable = _iso(now)
         for w in warns:
             await self.notifier.warn(w, w.code + ":" + w.message[:24], st.warn_sent, now)
-        self.store.save(st)
+        self.store.save(st, routine=True)
         goals_view = [
             {
                 "id": g.id,

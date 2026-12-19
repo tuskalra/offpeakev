@@ -69,6 +69,7 @@ class StateStore:
         self.status_path = self.dir / "status.json"
         self.override_path = self.dir / "override.json"
         self.recovered_from_corrupt = False
+        self._on_disk: tuple | None = None  # what the last forced write said, see save()
 
     def load(self) -> State:
         try:
@@ -108,8 +109,14 @@ class StateStore:
                 pass
             return State()
 
-    def save(self, st: State) -> None:
-        self._atomic(self.path, asdict(st))
+    def save(self, st: State, routine: bool = False) -> None:
+        """Write the state. A `routine` save (every round) is only forced onto the disk when something changed that a
+        power cut must not undo, or once per kWh: forcing it every minute wears out SD cards."""
+        key = (st.pause_owed, st.commanded, st.owned, st.plugged, st.full, tuple(st.goals), int(st.total_kwh))
+        durable = not routine or key != self._on_disk
+        self._atomic(self.path, asdict(st), durable=durable)
+        if durable:
+            self._on_disk = key
 
     def write_status(self, data: dict) -> None:
         self._atomic(self.status_path, data, durable=False)  # rewritten every round: spare the SD card
