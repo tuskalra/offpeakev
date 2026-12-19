@@ -384,6 +384,7 @@ class Dashboard:
     def __init__(self, cfg: DashboardCfg):
         self.cfg = cfg
         self.body = b"null"
+        self.csp = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'") if cfg.only_from else CSP
         files = resources.files("offpeakev")
         manifest = {
             "name": "offpeakev",
@@ -406,7 +407,10 @@ class Dashboard:
 
             def do_GET(self):  # noqa: N802 - name set by the standard library
                 path = self.path.split("?", 1)[0]
-                if not _own_name(self.headers.get("Host", ""), outer.cfg.allowed_names):
+                proxy = outer.cfg.only_from
+                if proxy and self.client_address[0] != proxy:
+                    return self._send(403, "text/plain", b"only for the proxy")
+                if not proxy and not _own_name(self.headers.get("Host", ""), outer.cfg.allowed_names):
                     return self._send(403, "text/plain", b"unknown host name: add it to allowed_names in [dashboard]")
                 if path == "/data.json":
                     return self._send(200, "application/json", outer.body)
@@ -420,7 +424,7 @@ class Dashboard:
                     ("Content-Type", kind),
                     ("Content-Length", str(len(body))),
                     ("Cache-Control", "no-store"),
-                    ("Content-Security-Policy", CSP),
+                    ("Content-Security-Policy", outer.csp),
                     ("X-Content-Type-Options", "nosniff"),
                     ("Referrer-Policy", "no-referrer"),
                 ):

@@ -184,10 +184,13 @@ async def cmd_check(args) -> int:
 
 
 async def cmd_run(args) -> int:
-    cfg = _load(args)
+    return await run(_load(args))
+
+
+async def run(cfg: Config, notifier: Notifier | None = None) -> int:
     clock = RealClock()
     charger = build_charger(cfg, clock)
-    ctl = Controller(cfg, charger, build_feed(cfg), clock, StateStore(cfg.state_path), car=build_car(cfg))
+    ctl = Controller(cfg, charger, build_feed(cfg), clock, StateStore(cfg.state_path), notifier, build_car(cfg))
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -196,7 +199,7 @@ async def cmd_run(args) -> int:
         except NotImplementedError:  # Windows
             signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop.set))
     log.info("offpeakev %s running, tick every %ss. Ctrl-C to stop.", __version__, cfg.safety.tick_seconds)
-    if cfg.charger.type != "simulated" and not cfg.notify.ntfy_url:
+    if cfg.charger.type != "simulated" and not notifier and not cfg.notify.ntfy_url:
         log.warning("no phone alerts: set [notify] ntfy_url, or nobody sees a warning at night")
     board = hist = None
     if cfg.dashboard.enabled:
@@ -204,7 +207,7 @@ async def cmd_run(args) -> int:
             hist = History(cfg.state_path / "history.json")
             board = Dashboard(cfg.dashboard)
             board.start()
-            log.info("dashboard: %s", board.url)
+            log.info("dashboard: %s", "through the proxy" if cfg.dashboard.only_from else board.url)
         except Exception as e:  # noqa: BLE001 - a picture is never worth an uncharged car
             board = None
             log.warning("no dashboard, port %s: %s", cfg.dashboard.port, e)

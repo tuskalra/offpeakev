@@ -4,6 +4,10 @@ offpeakev has to be running to plan your charging, so put it on something that i
 server, the computer that runs Home Assistant. A laptop that sleeps is a poor choice: while it sleeps nothing is
 planned, and your car simply charges as if offpeakev were not there.
 
+## Home Assistant app
+The shortest way if your Home Assistant has an app store: [the guide](../homeassistant-app/DOCS.md). Home Assistant then starts it,
+updates it and shows its page. Nothing below is needed. It works with chargers that Home Assistant can switch, not with OCPP.
+
 ## Docker
 In your clone:
 ```bash

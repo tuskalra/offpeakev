@@ -106,6 +106,7 @@ class DashboardCfg:
     host: str = "127.0.0.1"  # this computer only; 0.0.0.0 = everyone on your home network can look
     port: int = 8321
     allowed_names: list[str] = field(default_factory=list)  # other names you reach it by, such as "pi.home"
+    only_from: str = ""  # answer this one address only: a proxy that checks who is looking, and may show it in a frame
 
 
 @dataclass

@@ -24,6 +24,15 @@ uvx --from git+https://github.com/tuskalra/offpeakev offpeakev demo --show
 ```
 Or just **[watch a night in your browser](https://tuskalra.github.io/offpeakev/)**, nothing to install.
 
+### Use Home Assistant? Install it there
+
+If your Home Assistant has an app store (Home Assistant OS has), add this repository and install **offpeakev**:
+
+[![Add the repository to my Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Ftuskalra%2Foffpeakev)
+
+You choose your charger, your price area and a time. It makes its own safety timer and automation.
+[Guide](homeassistant-app/DOCS.md). The rest of this page is for installing it on a computer of your own.
+
 ### Or install it
 
 You need git and Python 3.11 or newer (`python3 --version` tells you, `py --version` on Windows;
@@ -156,7 +165,7 @@ config file. Details: [SECURITY.md](SECURITY.md) and [docs/SECURITY-REVIEW.md](d
 
 ## Roadmap, if people want it
 
-Repeating calendar events, a Home Assistant integration installable from HACS, more price zones. Not planned: vehicle to
+Repeating calendar events, more price zones, a version for Home Assistant without an app store. Not planned: vehicle to
 grid, or chargers whose makers forbid third-party control.
 
 ## How it was made

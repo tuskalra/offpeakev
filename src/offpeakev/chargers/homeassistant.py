@@ -63,6 +63,7 @@ class HomeAssistantCharger:
         watchdog_timer: str = "",
         watchdog_minutes: int = 30,
         no_watchdog: bool = False,
+        watchdog_automation: str = "",
     ):
         self.clock = clock
         self.url = url.rstrip("/")
@@ -95,7 +96,7 @@ class HomeAssistantCharger:
             self._kilo[name] = 1000 if unit.lower() == small else 1
         if not 10 <= watchdog_minutes <= 240:
             raise ValueError("watchdog_minutes must be between 10 and 240")
-        self.watchdog_timer = watchdog_timer
+        self.watchdog_timer, self.watchdog_automation = watchdog_timer, watchdog_automation
         self.pause_lapse = timedelta(minutes=watchdog_minutes) if watchdog_timer else None
         self._renewed: datetime | None = None
 
@@ -185,6 +186,8 @@ class HomeAssistantCharger:
     async def _renew(self) -> None:
         if self.pause_lapse is None:
             return
+        if self.watchdog_automation and await self._entity(self.watchdog_automation) != "on":
+            raise ChargerError(f"{self.watchdog_automation} is not on in Home Assistant, so a pause would not be safe")
         minutes = int(self.pause_lapse.total_seconds() // 60)
         before = await self._ends()
         await self._call(

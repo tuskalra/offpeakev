@@ -17,6 +17,8 @@ such a slow reaction has only been replayed in the automated tests.
 Tried yours? Please fill in a [charger report](https://github.com/tuskalra/offpeakev/issues/new?template=charger_report.yml).
 
 ## Home Assistant
+Using the [Home Assistant app](../homeassistant-app/DOCS.md)? Then steps 1 and 2 are done for you.
+
 ### 1. The charger
 If Home Assistant shows your charger, offpeakev can use it. You need:
 - something that pauses and resumes charging: a `switch`, or a `number` that sets the current limit
@@ -108,7 +110,8 @@ The second trigger covers a power cut in which Home Assistant was down when the 
 charger ignored the command; it looks at the status sensor too, because some switches show "on" although nothing happened. It also means that a pause you set by hand ends within five minutes while offpeakev is not
 pausing: switch the automation off if you want the charger to stay off. `watchdog_minutes`
 (30, between 10 and 240) is how long a pause may outlive offpeakev. With `control = "current"`, let the automation set
-the number back to your normal current instead. If you have another safety net, `no_watchdog = true` turns this off.
+the number back to your normal current instead. If you have another safety net, `no_watchdog = true` turns this off. With
+`watchdog_automation = "automation.offpeakev_watchdog"` offpeakev also refuses to pause while that automation is missing or off.
 
 ### 3. State words
  Every integration names its states differently. `offpeakev check` prints the word yours uses. If it is

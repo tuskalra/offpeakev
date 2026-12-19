@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e ".[dev,ocpp]"
+      - run: pip install -e ".[dev,ocpp,ha-app]"
       - run: ruff check . && ruff format --check .
       - run: pytest
   quickstart:
@@ -56,7 +56,7 @@ jobs:
       - run: .venv\Scripts\offpeakev init
       - run: .venv\Scripts\offpeakev check
       - run: .venv\Scripts\offpeakev plan
-      - run: .venv\Scripts\pip install -e ".[dev,ocpp]"
+      - run: .venv\Scripts\pip install -e ".[dev,ocpp,ha-app]"
       - run: .venv\Scripts\python -m pytest --durations=15
   docker:
     # exactly what docs/RUNNING.md says

@@ -1,0 +1,64 @@
+configuration:
+  charger_control:
+    name: Charger switch
+    description: The switch that pauses and resumes your charger, such as switch.my_charger. A number that sets the current also works. Leave it empty and start the app once, then the Log tab lists what it found.
+  charger_status:
+    name: Charger status
+    description: The sensor that says what the charger is doing, such as sensor.my_charger_status.
+  charger_kw:
+    name: Charging power (kW)
+    description: What your car and charger really reach together. If you are not sure, choose the lower number. Then it starts earlier.
+  price_area:
+    name: Price area
+    description: Sweden (SE), Germany (DE) and Austria (AT) work right away. The others need a free ENTSO-E token and have not been tried live.
+  ready_by:
+    name: Ready by
+    description: The time your car should be ready, every day.
+  energy_kwh:
+    name: Energy per night (kWh)
+    description: The most you need to add. It stops by itself when the car is full.
+  must_reach:
+    name: Always reach it
+    description: Buy the energy even above your price limit.
+  notify:
+    name: Phone for warnings
+    description: Such as notify.mobile_app_my_phone. Warnings always show in Home Assistant too.
+  calendar_url:
+    name: Calendar link
+    description: The private .ics link of your calendar. An event with "offpeakev 40 kWh" in it becomes a trip.
+  charger_power:
+    name: Charger power sensor
+    description: Makes the plan more exact.
+  charger_energy:
+    name: Charger energy sensor
+    description: Makes the plan more exact. A meter for each charge is best.
+  charger_amps:
+    name: Normal current (A)
+    description: Only if the charger switch is a number. The current to go back to when charging.
+  price_multiplier:
+    name: Price times
+    description: For example 1.25 to add 25 percent VAT.
+  price_add:
+    name: Price plus
+    description: Fees per kWh, added after the multiplication.
+  price_cap:
+    name: Price limit
+    description: Do not charge above this price per kWh, unless a trip depends on it.
+  entsoe_token:
+    name: ENTSO-E token
+    description: Needed outside Sweden, Germany and Austria.
+  battery_sensor:
+    name: Car battery sensor
+    description: The sensor with your car's battery in percent, if you have one.
+  battery_kwh:
+    name: Car battery size (kWh)
+    description: Needed with the car battery sensor.
+  charge_to_percent:
+    name: Charge to (percent)
+    description: Use a battery level instead of a fixed amount of energy. Needs the two settings above.
+  watchdog_minutes:
+    name: Safety timer (minutes)
+    description: If the app dies while your car is paused, charging comes back on after this long. 30 unless you change it.
+  status_words:
+    name: Other status words
+    description: If the app says it does not know a word that your charger uses, tell it here what the word means.
