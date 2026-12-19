@@ -21,6 +21,7 @@ class GoalRec:
     hard: bool = True
     source: str = "config"
     live: bool = False
+    cap_skipped: float = 0.0  # kWh left out of the last plan because of the owner's price cap
 
 
 @dataclass
@@ -29,14 +30,27 @@ class State:
     last_session_kwh: float | None = None
     last_tick: str | None = None
     plugged: bool = False
-    full: bool = False  # car stopped drawing: nothing more to buy until unplug
+    full: bool = False  # car stopped drawing: probably full. Nothing more to buy until it draws again or is unplugged
+    was_full: bool = False  # it has been `full` in this plug-in session
+    not_woken: bool = False  # `full`, but the car never drew anything after our pause: perhaps it did not wake up
+    wake_tried: bool = False  # we already paused and resumed once to wake the car
+    start_total_kwh: float | None = None  # ledger at our last start after a pause
     owned: bool = True  # we may pause the current charge
     commanded: str | None = None  # "on" | "off" | None, last command that succeeded
     commanded_at: str | None = None
+    pause_owed: bool = False  # we (may) have paused the charger and not resumed it. Saved BEFORE the pause is sent
+    pause_renewed_at: str | None = None  # last round in which the pause was known to be held
+    switched_at: str | None = None  # last start or stop, to limit how often the relay switches
+    ready_since: str | None = None  # plugged in and waiting, without any command from us
+    unplugged_since: str | None = None
+    last_readable: str | None = None
     manual_since: str | None = None  # someone started a charge after we paused it
     suspended_since: str | None = None
     progress_at: str | None = None  # last time energy flowed
-    session_start_kwh: float = 0.0  # ledger total at plug-in
+    meter_changed_at: str | None = None  # last time the energy counter moved (some update only every few minutes)
+    estimated_kwh: float = 0.0  # part of the ledger that is estimated, until the counter is readable again
+    rate_at: str | None = None  # start of the current power measurement from the energy counter
+    rate_kwh: float = 0.0
     observed_kw: float | None = None
     unreachable: int = 0
     command_failures: int = 0
@@ -45,6 +59,7 @@ class State:
     goals: dict[str, GoalRec] = field(default_factory=dict)
     warn_sent: dict[str, str] = field(default_factory=dict)
     missed: list[str] = field(default_factory=list)
+    sticky: list[dict] = field(default_factory=list)  # past misses, shown in status.json for some hours
 
 
 class StateStore:
@@ -69,13 +84,23 @@ class StateStore:
                 *(g.deadline for g in goals.values()),
                 *st.warn_sent.values(),
             ]
+            stamps += [
+                st.pause_renewed_at,
+                st.switched_at,
+                st.ready_since,
+                st.unplugged_since,
+                st.last_readable,
+                st.meter_changed_at,
+                st.rate_at,
+                *(w["until"] for w in st.sticky),
+            ]
             for s in stamps:  # a bad time stamp must not break every later round
                 if s is not None and datetime.fromisoformat(s).tzinfo is None:
                     raise ValueError("naive time stamp")
             return st
         except FileNotFoundError:
             return State()
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except (ValueError, TypeError, KeyError, AttributeError, IsADirectoryError):
             self.recovered_from_corrupt = True
             try:
                 os.replace(self.path, self.path.with_suffix(".corrupt"))
@@ -118,6 +143,17 @@ class StateStore:
         except (OSError, ValueError, TypeError, AttributeError):
             return {}
         return out
+
+    # sent by `status --check --notify`, which runs as its own short process
+    def read_alerts(self) -> dict[str, str]:
+        try:
+            raw = json.loads((self.dir / "alerts.json").read_text())
+            return {k: v for k, v in raw.items() if datetime.fromisoformat(v).tzinfo is not None}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
+
+    def write_alerts(self, data: dict[str, str]) -> None:
+        self._atomic(self.dir / "alerts.json", data)
 
     def write_override(self, data: dict) -> None:
         self._atomic(self.override_path, data)

@@ -1,0 +1,11 @@
+[Unit]
+Description=offpeakev
+
+[Service]
+ExecStart=%h/offpeakev/.venv/bin/offpeakev run
+EnvironmentFile=-%h/.config/offpeakev/env
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

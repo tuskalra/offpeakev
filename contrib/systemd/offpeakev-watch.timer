@@ -1,0 +1,9 @@
+[Unit]
+Description=Check every 30 minutes that offpeakev is running
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target

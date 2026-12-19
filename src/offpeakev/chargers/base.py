@@ -25,3 +25,10 @@ class Charger(Protocol):
         ...
 
     async def close(self) -> None: ...
+
+    # Optional, looked up with getattr:
+    #   pause_lapse: timedelta      how long a pause lasts if it is not renewed (the dead-man's switch)
+    #   keep_paused()               called every round while a pause should last; renews it
+    #   release()                   undo our pause without asking for a charge; start() is used when missing
+    #   start_server()              called once by `run`
+    #   check() -> list[str]        extra problems for `offpeakev check`

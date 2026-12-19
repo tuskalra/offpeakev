@@ -26,6 +26,14 @@ def adjust(slots: list[Slot], multiplier: float, add: float) -> list[Slot]:
     return [Slot(s.start, s.minutes, s.price * multiplier + add) for s in slots]
 
 
+def keep_known(fresh: list[Slot], held: list[Slot], now: datetime) -> list[Slot]:
+    """A refresh that comes back shorter (tomorrow's file failed this time) must not lose prices we already had."""
+    if not fresh:
+        return fresh
+    last = max(s.end for s in fresh)
+    return sorted(fresh + [s for s in held if s.start >= last and s.end > now])
+
+
 def extend(slots: list[Slot], until: datetime) -> list[Slot]:
     """Fill the hours after the last published price, up to `until`, with estimates: the price 24 h earlier.
 

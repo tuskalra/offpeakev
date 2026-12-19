@@ -16,7 +16,7 @@ from offpeakev.demo import run_demo
 def conf(tmp_path):
     p = tmp_path / "c.toml"
     p.write_text(
-        f'state_dir = "{tmp_path / "state"}"\n[prices]\nprovider = "static"\nsynthetic = true\n[schedule]\nenergy_kwh = 10\n'
+        f'state_dir = "{(tmp_path / "state").as_posix()}"\n[prices]\nprovider = "static"\nsynthetic = true\n[schedule]\nenergy_kwh = 10\n'
     )
     return str(p)
 
@@ -35,7 +35,26 @@ def test_demo_reports_a_full_car():
 
 def test_demo_trip(capsys):
     assert cli.main(["demo", "--trip"]) == 0
-    assert "Delivered 40.0 kWh" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Delivered 40.0 kWh" in out and "Drive to the cabin" in out
+    assert cli.main(["demo", "--trip", "120"]) == 0
+    assert "DEADLINE_AT_RISK" in capsys.readouterr().out
+
+
+def test_demo_compares_with_the_price_at_plug_in(monkeypatch):
+    """Evening prices leave the controller's memory after midnight; the comparison must still use them."""
+    from offpeakev.prices.elprisetjustnu import ElprisetJustNu
+
+    from .conftest import TZ, hourly
+
+    async def two_days(self, now):
+        day = now.astimezone(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+        return hourly(day, [1] * 18 + [5] * 6 + [1] * 24)
+
+    monkeypatch.setattr(ElprisetJustNu, "fetch", two_days)
+    lines = []
+    assert asyncio.run(run_demo(live_zone="SE3", out=lines.append)) == 0
+    assert any("80% less" in x for x in lines), lines
 
 
 def test_init_check_plan(tmp_path, conf, capsys):
@@ -82,3 +101,66 @@ def test_run_as_a_process_and_stop_cleanly(conf, tmp_path):
     old["updated"] = "2026-01-01T00:00:00+00:00"
     status.write_text(json.dumps(old))
     assert cli.main(["status", "-c", conf, "--check"]) == 2  # stale: the program is not running
+
+
+def test_plan_shows_a_hold_and_sends_nothing(conf, capsys, monkeypatch):
+    from offpeakev import http
+
+    async def post(*_, **__):
+        raise AssertionError("plan must not notify")
+
+    monkeypatch.setattr(http, "post_text", post)
+    cli.main(["hold", "-c", conf, "--hours", "1"])
+    cli.main(["plan", "-c", conf])
+    assert "Now: WAIT: on hold" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["demo", "--live-prices", "XX"],
+        ["demo", "--soc", "nan"],
+        ["boost", "--hours", "1e12"],
+        ["boost", "--hours", "nan"],
+        ["run", "-c", "/no/such/file"],
+    ],
+)
+def test_mistakes_give_one_clear_line(args, conf, capsys):
+    if args[0] == "boost":
+        args = [*args, "-c", conf]
+    assert cli.main(args) == 2
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_ocpp_start_problems_give_one_clear_line(tmp_path, capsys, monkeypatch):
+    pytest.importorskip("ocpp")
+    import socket
+
+    busy = socket.create_server(("127.0.0.1", 0))
+    base = f'state_dir = "{tmp_path.as_posix()}"\n[charger]\ntype = "ocpp"\n[charger.ocpp]\ncharge_point_id = "x"\n'
+    c = tmp_path / "c.toml"
+    c.write_text(base + f"port = {busy.getsockname()[1]}\n")
+    assert cli.main(["run", "-c", str(c)]) == 2
+    assert "cannot listen" in capsys.readouterr().err
+    c.write_text(base + 'password_env = "NOT_SET_ANYWHERE"\n')
+    assert cli.main(["run", "-c", str(c)]) == 2
+    assert "NOT_SET_ANYWHERE" in capsys.readouterr().err
+    busy.close()
+
+
+def test_stale_status_can_call_for_help(conf, tmp_path, monkeypatch):
+    from offpeakev import http
+
+    sent = []
+
+    async def post(url, text, *_, **__):
+        sent.append(text)
+
+    monkeypatch.setattr(http, "post_text", post)
+    with open(conf, "a") as f:
+        f.write('[notify]\nntfy_url = "https://example.invalid/t"\n')
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "status.json").write_text('{"updated": "2026-01-01T00:00:00+00:00"}')
+    assert cli.main(["status", "-c", conf, "--check", "--notify"]) == 2
+    assert cli.main(["status", "-c", conf, "--check", "--notify"]) == 2
+    assert len(sent) == 1 and "not running" in sent[0]

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-
 from .. import http
 
 
@@ -11,10 +9,10 @@ class HaSensorCar:
         self.url, self.entity, self.token_env, self.allow_http = url.rstrip("/"), entity, token_env, allow_http
 
     async def battery_percent(self) -> float | None:
-        tok = os.environ.get(self.token_env)
-        if not tok:
-            return None
         try:
+            tok = http.read_token(self.token_env)
+            if not tok:
+                return None
             data = await http.get_json(
                 f"{self.url}/api/states/{self.entity}", {"Authorization": f"Bearer {tok}"}, allow_http=self.allow_http
             )

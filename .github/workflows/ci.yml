@@ -22,13 +22,43 @@ jobs:
       - run: pytest
   quickstart:
     # exactly what the README tells a newcomer to do, with no extras installed
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
       - run: python3 -m venv .venv
       - run: .venv/bin/pip install .
       - run: .venv/bin/offpeakev demo
-      - run: .venv/bin/offpeakev init && .venv/bin/offpeakev plan
+      - run: .venv/bin/offpeakev demo --trip 120
+      - run: .venv/bin/offpeakev init && .venv/bin/offpeakev check && .venv/bin/offpeakev plan
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: py -m venv .venv
+      - run: .venv\Scripts\pip install .
+      - run: .venv\Scripts\offpeakev demo
+      - run: .venv\Scripts\offpeakev demo --trip 120
+      - run: .venv\Scripts\offpeakev init
+      - run: .venv\Scripts\offpeakev check
+      - run: .venv\Scripts\offpeakev plan
+      - run: .venv\Scripts\pip install -e ".[dev,ocpp]"
+      - run: .venv\Scripts\python -m pytest
+  links:
+    # every file and heading the docs link to exists
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 .github/check_links.py
   secrets:
     runs-on: ubuntu-latest
     steps:

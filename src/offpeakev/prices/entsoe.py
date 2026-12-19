@@ -4,7 +4,6 @@ offpeakev never stores or redistributes this data."""
 
 from __future__ import annotations
 
-import os
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta
@@ -95,7 +94,10 @@ class Entsoe:
         return sorted(found[finest].values())
 
     async def fetch(self, now: datetime) -> list[Slot]:
-        token = os.environ.get(self.token_env)
+        try:
+            token = http.read_token(self.token_env)
+        except ValueError as e:
+            raise PriceError(str(e)) from None
         if not token:
             raise PriceError(f"environment variable {self.token_env} (your ENTSO-E token) is not set")
         day = now.astimezone(self.tz).date()

@@ -1,17 +1,23 @@
 # offpeakev
 
-**Charge any plug-in car in the cheapest electricity hours. No car login needed.**
+**Charge your electric car or plug-in hybrid in the cheapest hours, from a charger you control. No car login.**
 
-offpeakev watches your *charger*, not your car. It looks up tomorrow's hourly prices, picks the cheapest ones that
-still get you ready on time, and pauses and resumes the charger. When the car stops drawing current, it knows the car
-is full. Works for electric cars and plug-in hybrids alike.
+offpeakev watches your *charger*, not your car. It looks up the electricity prices, picks the cheapest hours that still
+get you ready on time, and pauses and resumes the charger. When the car stops drawing current, it stops buying.
 
-![A night of charging: the evening peak is skipped, the cheap night hours are used](docs/img/night.svg)
+![A simulated night: the evening peak is skipped, the cheap night hours are used](docs/img/night.svg)
+*A simulated night, made with the built-in demo.*
+
+> **Version 0.1. Tested with a simulator, a real Home Assistant and a simulated OCPP charger. Nobody has confirmed it on
+> a physical charger yet.** Trying the demo is safe. With your own charger, stay at home the first nights.
 
 ## Try it in two minutes, without a charger
 
-You need Python 3.11 or newer and git. Nothing to sign up for, and the core installs no other packages.
+You need git and Python 3.11 or newer (`python3 --version` tells you, `py --version` on Windows;
+[python.org](https://www.python.org/downloads/) has it). No account, no charger. It is not on PyPI, so install it from
+this folder. Installing needs the internet, the demo does not.
 
+macOS and Linux:
 ```bash
 git clone https://github.com/tuskalra/offpeakev
 cd offpeakev
@@ -20,69 +26,104 @@ python3 -m venv .venv
 .venv/bin/offpeakev demo
 ```
 
-The demo plays one night with a pretend car and a pretend charger. It runs the same code that drives a real charger.
-The sample prices are made up and have a big day/night gap. To see what last night would really have been in Sweden:
-
-```bash
-.venv/bin/offpeakev demo --live-prices SE3
+Windows (PowerShell):
+```powershell
+git clone https://github.com/tuskalra/offpeakev
+cd offpeakev
+py -m venv .venv
+.venv\Scripts\pip install .
+.venv\Scripts\offpeakev demo
 ```
 
-Expect honest numbers: on a flat-price night the saving can be a few percent, on a spiky one it can be half the bill.
+The demo plays one night in a second. The planner and controller are the real ones; the charger, the car and the prices
+are pretend. It ends like this:
 
-## What it does that others may not
+```text
+Sat 18:00  STOP  waiting for a cheaper hour, next at Sun 00:45 (0.74)  (battery 30%)
+Sun 00:45  START cheap hour: 0.74 SEK/kWh  (battery 30%)
+...
+Delivered 25.0 kWh, battery now 72%.
+Paid 17.47 kr (made-up sample prices); charging right at plug-in would have cost 43.38 (60% less).
+```
 
-- **Calendar trips.** Put `offpeakev: 40 kWh` in a calendar event. The energy is bought in the cheapest hours before
-  you leave.
-- **No car account.** "Full" comes from the charger. A battery % from Home Assistant is optional.
-- **It tells you when something is wrong.** A deadline at risk, a missing price, a charger that ignores commands: each
-  is a clear warning in the log, in `status.json` and, if you like, on your phone through [ntfy](https://ntfy.sh).
-- **It explains itself.** `offpeakev plan` prints the hours it will use, the price of each, and why it is waiting now.
+More to try:
+```bash
+.venv/bin/offpeakev demo --trip 40           # a calendar event asks for 40 kWh by tomorrow morning
+.venv/bin/offpeakev demo --trip 120          # more than there is time for: see the warning
+.venv/bin/offpeakev demo --live-prices SE3   # last night's real market prices in Sweden (SE1 to SE4)
+```
 
-If you want solar surplus, many chargers supported out of the box, or a full energy dashboard, use
-[evcc](https://evcc.io). If you live in Home Assistant and have a battery % sensor, look at
-[EV Smart Charging](https://github.com/jonasbkarlsson/ev_smart_charging). Both are good and more mature than this.
+What you would save depends entirely on how much your prices differ between hours, and on your fees and taxes. If your
+price is the same all day, offpeakev saves you nothing.
+
+## Why try it
+
+- **Calendar trips.** Write `offpeakev: 40 kWh` in a calendar event. The energy is bought in the cheapest hours before
+  you leave. Single events only: a repeating event is skipped, with a warning.
+  [How it works](docs/CONFIG.md#trip-and-calendar).
+- **No car account.** It only needs the charger. A battery % from Home Assistant is optional.
+- **It tells you when something is wrong**: too little time before you leave, missing prices, a charger that ignores
+  commands, a car that does not wake up. In the log, in `status.json` and on your phone through
+  [ntfy](https://ntfy.sh) if you set it up.
+- **It explains itself.** `offpeakev plan` prints the hours it will use, their price, and why it is waiting now.
+
+Cheap-hour charging itself is not new. [evcc](https://evcc.io) plans charging before a departure time too, supports very
+many chargers and adds solar. [EV Smart Charging](https://github.com/jonasbkarlsson/ev_smart_charging) does it inside
+Home Assistant from a battery % sensor. Both are more mature; if one fits you, use it.
+[More about other projects](docs/PRIOR-ART.md).
 
 ## What works today
 
 | | Status |
 |---|---|
 | Simulated charger | Works, for trying and testing |
-| Any charger in **Home Assistant** (a switch or a current limit, plus a state sensor) | Tested against a local test server that follows the documented REST API. **Not yet confirmed on a physical charger** |
-| **OCPP 1.6J** charger that can be pointed at your own server | Tested with a simulated charge point over a real connection. **Not yet confirmed on a physical charger** |
-| Prices: Sweden SE1-SE4 ([elprisetjustnu.se](https://www.elprisetjustnu.se)), Germany and Austria ([aWATTar](https://www.awattar.de)) | Checked against the live services |
-| Prices: most of Europe through [ENTSO-E](https://transparency.entsoe.eu) with your own token | Experimental, not yet checked against the live service |
+| A charger that **Home Assistant** can switch on and off (or set the current of) and whose state it shows | Tested with a real Home Assistant 2026.12 and a pretend charger in it. **Not yet on a physical charger** |
+| **OCPP 1.6J** charger that can be pointed at your own server | Experimental. Tested with a simulated charger over a real connection. **Not yet on a physical charger** |
+| Prices: Sweden SE1-SE4 ([elprisetjustnu.se](https://www.elprisetjustnu.se)), Germany and Austria ([aWATTar](https://www.awattar.de)) | Checked against the live services on 19 December 2026 |
+| Prices: other European zones through [ENTSO-E](https://transparency.entsoe.eu) with your own token | Experimental, not yet checked against the live service |
 
-This is version 0.1. If you try it on real hardware, please tell us how it went with the
-**Charger report** issue form. A report that something failed is as useful as one that it worked.
+These are wholesale market prices. Useful if your contract follows them hour by hour; you can add your fees and tax.
+
+The automated tests include random small plans compared with every possible plan, whole simulated nights with faults, and
+a test for every bug found so far. They are evidence about the software, not about your charger. If you try it on real
+hardware, please tell us how it went with the **Charger report** issue form. A failure is as useful as a success.
 
 ## Use it with your charger
 
 ```bash
-.venv/bin/offpeakev init      # writes ~/.config/offpeakev/config.toml, a simulated setup that is safe to run
+.venv/bin/offpeakev init      # writes ~/.config/offpeakev/config.toml: a simulated setup that is safe to run
 .venv/bin/offpeakev check     # tests the config, prices, charger and calendar
 .venv/bin/offpeakev plan      # shows what it would do now, sends no commands
-.venv/bin/offpeakev run       # takes control
+.venv/bin/offpeakev run       # does it (with the pretend charger, until you set up yours)
 ```
 
-1. Set up your charger: [docs/CHARGERS.md](docs/CHARGERS.md).
+1. Set up your charger: [docs/CHARGERS.md](docs/CHARGERS.md). For Home Assistant that includes a small watchdog,
+   without which offpeakev refuses to start.
 2. Set your times, kWh and price zone: [docs/CONFIG.md](docs/CONFIG.md).
 3. Keep it running and know when it stops: [docs/RUNNING.md](docs/RUNNING.md).
 
-Want to override it? `offpeakev boost --hours 2` charges now, `offpeakev hold --hours 6` pauses, `offpeakev release`
-clears both. A charge you start yourself in the charger's app is left alone for up to six hours.
+**You stay in charge.** `offpeakev boost --hours 2` charges now, `hold --hours 6` pauses, `release` clears both. A charge
+you start yourself in the charger's app is left alone until it stops, for at most six hours (`manual_max_hours`).
+To go back to normal, stop offpeakev: it takes back its pause and your charger works as before.
 
 ## When things go wrong
 
+The rule: rather charge at a bad price than leave you with an empty car, and never fail silently.
+
 | Situation | What it does |
 |---|---|
-| Prices unavailable | Charges now and warns. Change with `on_no_prices = "wait"` |
-| Tomorrow's prices not published yet | Plans with the same hours a day earlier, marks them as estimates, replans when the real ones arrive |
-| Charger unreachable or in a state it does not know | Sends nothing, warns, keeps trying |
+| offpeakev crashes or loses power while the charger is paused | The pause runs out after 30 minutes at most and charging resumes. [How, and how to test it on yours](docs/RUNNING.md#what-happens-when-it-stops) |
+| offpeakev is stopped normally | Takes back its pause at once |
+| offpeakev starts again | Continues where it was. Energy already delivered still counts |
+| Charger unreachable, faulty, or in a state it does not know | Sends nothing and warns. A pause already sent runs out |
+| Prices unavailable | Charges now and warns, whatever your price cap. Change with `on_no_prices = "wait"` |
+| Tomorrow's prices not published yet | Uses the same hours a day earlier, marked as estimates, until the real ones arrive. They can be wrong, most of all around weekends |
 | Not enough time before a deadline | Warns at once and charges as much as it can |
-| Price above your cap but a trip depends on it | Buys it and warns. Optional top-ups respect the cap |
+| Price above your cap but a trip depends on it | Buys it and warns. Daily top-ups respect the cap |
+| Car stops drawing before the goal | Cannot know why: full, its own limit, or its own timer. Stops buying, shows what is missing, and continues if the car draws again |
+| Car does not start after a pause | Pauses and resumes once more, then warns |
 | Charger accepts a command but nothing happens | Retries and warns |
-| offpeakev is stopped normally | Lets the charger charge normally again |
-| offpeakev crashes while the charger is paused | OCPP: the pause expires after 30 minutes. Home Assistant: **the charger stays paused**, so add the watchdog in [docs/RUNNING.md](docs/RUNNING.md) |
+| Repeating or mistyped calendar event | Skipped, with a warning |
 
 ## Safety and privacy
 
@@ -92,11 +133,11 @@ config file. Details: [SECURITY.md](SECURITY.md) and [docs/SECURITY-REVIEW.md](d
 
 ## Roadmap, if people want it
 
-A Home Assistant integration installable from HACS, recurring calendar events, more price zones. Not planned: vehicle
-to grid, or chargers whose makers forbid third-party control.
+Repeating calendar events, a Home Assistant integration installable from HACS, more price zones. Not planned: vehicle to
+grid, or chargers whose makers forbid third-party control.
 
 ## Contributing, credits, licence
 
-[CONTRIBUTING.md](CONTRIBUTING.md) explains how to help. [docs/PRIOR-ART.md](docs/PRIOR-ART.md) credits the projects
-we learned from; no code was copied. Swedish prices come from [Elpriset just nu.se](https://www.elprisetjustnu.se).
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to help. Swedish prices come from
+[Elpriset just nu.se](https://www.elprisetjustnu.se). No code was copied from other projects.
 MIT licence. Product names belong to their owners; offpeakev is not affiliated with any of them.

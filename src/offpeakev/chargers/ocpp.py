@@ -5,7 +5,7 @@ Pause  = SetChargingProfile with limit 0 that EXPIRES (validTo). While paused it
 Resume = ClearChargingProfile of that profile, plus RemoteStartTransaction when no transaction is running.
 
 EXPERIMENTAL on real hardware: tested against a simulated OCPP 1.6J charge point, not yet against a physical charger.
-Needs the extra: pip install "offpeakev[ocpp]"."""
+Needs the extra: pip install ".[ocpp]"."""
 
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ class OcppCharger:
             connector,
         )
         self.id_tag, self.allowed_tags, self.password_env = id_tag, set(allowed_tags or []), password_env
-        self.failsafe = timedelta(minutes=failsafe_minutes)
+        self.failsafe = self.pause_lapse = timedelta(minutes=failsafe_minutes)
         self.stack_level, self.timeout = stack_level, timeout
         self._server = None
         self._session: _Session | None = None
@@ -141,21 +141,24 @@ class OcppCharger:
     async def start_server(self) -> None:
         if self._server:
             return
-        if self.password_env and not os.environ.get(self.password_env):
+        if self.password_env and not os.environ.get(self.password_env, "").strip():
             raise ChargerError(f"environment variable {self.password_env} (OCPP password) is not set")
         if self.host not in ("127.0.0.1", "::1", "localhost") and not self.password_env:
             log.warning(
                 "OCPP server on %s has no password (password_env): anyone on that network can pose as the charger",
                 self.host,
             )
-        self._server = await serve(
-            self._handle,
-            self.host,
-            self.port,
-            subprotocols=["ocpp1.6"],  # type: ignore[list-item]
-            process_request=self._gate,
-            max_size=256 * 1024,
-        )
+        try:
+            self._server = await serve(
+                self._handle,
+                self.host,
+                self.port,
+                subprotocols=["ocpp1.6"],  # type: ignore[list-item]
+                process_request=self._gate,
+                max_size=256 * 1024,
+            )
+        except OSError as e:
+            raise ChargerError(f"cannot listen on {self.host}:{self.port}: {e.strerror or e}") from None
         self.port = next(iter(self._server.sockets)).getsockname()[1]
         log.info("waiting for charger at ws://%s:%s/%s", self.host, self.port, self.charge_point_id)
 
@@ -163,7 +166,9 @@ class OcppCharger:
         if request.path.rstrip("/").rsplit("/", 1)[-1] != self.charge_point_id:
             return connection.respond(HTTPStatus.NOT_FOUND, "unknown charge point\n")
         if self.password_env:
-            want = base64.b64encode(f"{self.charge_point_id}:{os.environ.get(self.password_env, '')}".encode()).decode()
+            want = base64.b64encode(
+                f"{self.charge_point_id}:{os.environ.get(self.password_env, '').strip()}".encode()
+            ).decode()
             if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), f"Basic {want}".encode()):
                 return connection.respond(HTTPStatus.UNAUTHORIZED, "wrong credentials\n")
         return None
@@ -285,9 +290,13 @@ class OcppCharger:
             raise ChargerError(f"{name} answered {status}")
         return status
 
-    async def start(self) -> None:
+    async def release(self) -> None:
+        """Take our pause away without asking for a charge (no car, or offpeakev is stopping)."""
         await self._call(call.ClearChargingProfile(id=PROFILE_ID), ok=("Accepted", "Unknown"))
         self._paused = False
+
+    async def start(self) -> None:
+        await self.release()
         if self._tx is None:
             await self._call(call.RemoteStartTransaction(id_tag=self.id_tag, connector_id=self.connector))
 

@@ -23,6 +23,7 @@ class Trip:
     energy_kwh: float | None  # None when given as a percentage
     percent: float | None
     label: str
+    all_day: bool = False
 
 
 def unfold(text: str) -> list[str]:
@@ -70,14 +71,17 @@ def _parse_dt(
         return None
 
 
-TAG_KWH = re.compile(r"{tag}\s*:\s*(\d+(?:[.,]\d+)?)\s*kwh", re.I)
-TAG_PCT = re.compile(r"{tag}\s*:\s*(\d+(?:[.,]\d+)?)\s*%", re.I)
+TAG_KWH = re.compile(r"{tag}\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*kwh", re.I)
+TAG_ANY = r"{tag}\s*(?:[:=]|\d)"  # looks like someone meant to plan a charge
+TAG_PCT = re.compile(r"{tag}\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*%", re.I)
 
 
 def parse_ics(text: str, cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], list[Warn]]:
     warns: list[Warn] = []
     trips: list[Trip] = []
     all_day = parse_time(cfg.all_day_ready_by, "calendar.all_day_ready_by")
+    if "BEGIN:VCALENDAR" not in text.upper() or "END:VCALENDAR" not in text.upper():
+        raise ValueError("this is not a complete calendar file (a sign-in page, or a cut-off download?)")
     lines = unfold(text)
     kwh_re = re.compile(TAG_KWH.pattern.replace("{tag}", re.escape(cfg.tag)), re.I)
     pct_re = re.compile(TAG_PCT.pattern.replace("{tag}", re.escape(cfg.tag)), re.I)
@@ -101,10 +105,24 @@ def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns):
     desc = _unescape(get("DESCRIPTION")[1])
     text = f"{summary}\n{desc}"
     m_kwh, m_pct = kwh_re.search(text), pct_re.search(text)
-    if not (m_kwh or m_pct):
-        return
     label = summary or "calendar event"
     if get("STATUS")[1].strip().upper() == "CANCELLED":
+        return
+    if not (m_kwh or m_pct):
+        if re.search(TAG_ANY.replace("{tag}", re.escape(cfg.tag)), text, re.I):
+            warns.append(
+                Warn(
+                    "CALENDAR_TAG_UNREADABLE",
+                    f"'{label}': no amount understood, so no charging is planned for it. Write it like {cfg.tag}: 40 kWh",
+                    "warning",
+                )
+            )
+        return
+    amount = float((m_kwh or m_pct).group(1).replace(",", "."))
+    if not 0 < amount <= (1000 if m_kwh else 100):
+        warns.append(
+            Warn("CALENDAR_TAG_UNREADABLE", f"'{label}': {amount:g} is not a possible amount, skipped", "warning")
+        )
         return
     if any(nm in ("RRULE", "RDATE") for nm, _, _ in props):
         warns.append(
@@ -125,14 +143,13 @@ def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns):
         return
     uid = get("UID")[1] or label
     tid = "cal-" + hashlib.sha1(f"{uid}|{start.isoformat()}".encode()).hexdigest()[:12]
-    if m_kwh:
-        trips.append(Trip(tid, start, float(m_kwh.group(1).replace(",", ".")), None, label))
-    else:
-        trips.append(Trip(tid, start, None, float(m_pct.group(1).replace(",", ".")), label))
+    trips.append(
+        Trip(tid, start, amount if m_kwh else None, None if m_kwh else amount, label, all_day=len(value.strip()) == 8)
+    )
 
 
 async def load_trips(cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], list[Warn]]:
-    """Raises http.HttpError / OSError if the calendar cannot be read."""
+    """Raises http.HttpError / OSError / ValueError if the calendar cannot be read."""
     src = cfg.source.strip()
     if src.lower().startswith("webcal://"):
         src = "https://" + src[9:]
@@ -148,4 +165,6 @@ async def load_trips(cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], list[W
 
 
 def deadline_for(trip: Trip, cfg: CalendarCfg) -> datetime:
+    if trip.all_day:
+        return trip.start.astimezone(UTC)  # `all_day_ready_by` already is the time to be ready
     return trip.start.astimezone(UTC) - timedelta(minutes=cfg.buffer_minutes)

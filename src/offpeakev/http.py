@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,11 +23,27 @@ class HttpError(Exception):
         self.status = status
 
 
+def host_of(url: str) -> str:
+    """Host name only: user names, passwords, paths and queries in a URL may be secrets."""
+    try:
+        return urllib.parse.urlsplit(url).hostname or "?"
+    except ValueError:
+        return "?"
+
+
+def read_token(env: str) -> str:
+    """The token in environment variable `env`, or "". Never put the value in an error message."""
+    tok = os.environ.get(env, "").strip() if env else ""
+    if tok and not (tok.isascii() and tok.isprintable() and " " not in tok):
+        raise ValueError(f"environment variable {env} contains characters that cannot be part of a token")
+    return tok
+
+
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
         old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
         if (old.scheme, old.netloc) != (new.scheme, new.netloc):
-            raise HttpError(f"refusing redirect to another origin ({new.netloc})", code)
+            raise HttpError(f"refusing redirect to another origin ({new.hostname})", code)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -33,17 +51,9 @@ def check_url(url: str, allow_http: bool = False) -> str:
     parts = urllib.parse.urlsplit(url)
     if parts.scheme == "https" or (parts.scheme == "http" and allow_http):
         if not parts.netloc:
-            raise ValueError(f"URL has no host: {url!r}")
+            raise ValueError("URL has no host")
         return url
-    raise ValueError(f"only https URLs are allowed (got {parts.scheme or 'none'}://): {_mask(url)}")
-
-
-def _mask(url: str) -> str:
-    """Never print secrets that ride in a query string."""
-    parts = urllib.parse.urlsplit(url)
-    q = urllib.parse.parse_qsl(parts.query)
-    q = [(k, "***" if k.lower() in {"securitytoken", "token", "key", "apikey"} else v) for k, v in q]
-    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(q)))
+    raise ValueError(f"only https URLs are allowed (got {parts.scheme or 'none'}://) for {host_of(url)}")
 
 
 def _request(
@@ -55,15 +65,17 @@ def _request(
         with opener.open(req, timeout=timeout) as resp:
             data = resp.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
-        raise HttpError(f"HTTP {e.code} from {urllib.parse.urlsplit(url).netloc}", e.code) from None
+        raise HttpError(f"HTTP {e.code} from {host_of(url)}", e.code) from None
     except urllib.error.URLError as e:
-        raise HttpError(f"cannot reach {urllib.parse.urlsplit(url).netloc}: {e.reason}") from None
+        raise HttpError(f"cannot reach {host_of(url)}: {e.reason}") from None
     except TimeoutError:
-        raise HttpError(f"timeout talking to {urllib.parse.urlsplit(url).netloc}") from None
+        raise HttpError(f"timeout talking to {host_of(url)}") from None
+    except (http.client.HTTPException, ValueError):  # details could contain a header or URL: do not repeat them
+        raise HttpError(f"{host_of(url)} did not answer with valid HTTP, or the request was not valid") from None
     except OSError as e:
-        raise HttpError(f"network error talking to {urllib.parse.urlsplit(url).netloc}: {e}") from None
+        raise HttpError(f"network error talking to {host_of(url)}: {e}") from None
     if len(data) > max_bytes:
-        raise HttpError(f"response from {urllib.parse.urlsplit(url).netloc} larger than {max_bytes} bytes")
+        raise HttpError(f"response from {host_of(url)} larger than {max_bytes} bytes")
     return data
 
 
@@ -85,7 +97,7 @@ async def get_json(
     try:
         return json.loads(raw)
     except ValueError:
-        raise HttpError(f"invalid JSON from {urllib.parse.urlsplit(url).netloc}") from None
+        raise HttpError(f"invalid JSON from {host_of(url)}") from None
 
 
 async def post_json(

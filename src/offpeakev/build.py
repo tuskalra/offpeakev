@@ -15,7 +15,7 @@ def build_feed(cfg: Config) -> PriceFeed:
         if p.provider == "elprisetjustnu":
             from .prices.elprisetjustnu import ElprisetJustNu
 
-            return ElprisetJustNu(p.zone, p.currency, cfg.timezone)
+            return ElprisetJustNu(p.zone, p.currency)
         if p.provider == "awattar":
             from .prices.awattar import Awattar
 
@@ -45,7 +45,9 @@ def build_charger(cfg: Config, clock: Clock) -> Charger:
         try:
             from .chargers.ocpp import OcppCharger
         except ImportError:
-            raise ConfigError("charger type 'ocpp' needs the extra: pip install \"offpeakev[ocpp]\"") from None
+            raise ConfigError(
+                "charger type 'ocpp' needs the extra: pip install \".[ocpp]\" in the offpeakev folder"
+            ) from None
         return OcppCharger(clock, **c.options)
     except TypeError as e:
         raise ConfigError(f"[charger.{c.type}]: {e}") from None

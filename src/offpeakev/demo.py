@@ -1,22 +1,31 @@
 """`offpeakev demo`: one simulated evening-to-morning with a pretend car. No hardware, no accounts, no network
-(unless --live-prices). Same controller code as the real thing, driven by a fake clock."""
+(unless --live-prices). The planner and controller are the real ones; the charger, car and clock are pretend."""
 
 from __future__ import annotations
 
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from . import config as cfgmod
+from .build import build_feed
 from .chargers.simulated import SimulatedCharger
 from .clock import FakeClock
 from .controller import Controller
 from .model import Slot
-from .prices.elprisetjustnu import ElprisetJustNu
-from .prices.static import StaticPrices
 from .state import StateStore
 
 BATTERY = 60.0
+EVENT = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:demo
+SUMMARY:Drive to the cabin
+DESCRIPTION:offpeakev: {kwh:g} kWh
+DTSTART:{start:%Y%m%dT%H%M%S}
+END:VEVENT
+END:VCALENDAR
+"""
 
 
 def naive_cost(slots: list[Slot], start: datetime, kwh: float, power: float) -> float:
@@ -37,90 +46,91 @@ async def run_demo(
     live_zone: str | None = None,
     soc: float = 0.30,
     energy: float = 25.0,
-    trip: bool = False,
-    quiet: bool = False,
+    trip: float | None = None,
     out=print,
 ) -> int:
-    tzname = "Europe/Stockholm"
+    with tempfile.TemporaryDirectory(prefix="offpeakev-demo-") as d:
+        return await _run(Path(d), live_zone, soc, energy, trip, out)
+
+
+async def _run(folder: Path, live_zone, soc: float, energy: float, trip: float | None, out) -> int:
     raw = {
-        "timezone": tzname,
-        "prices": {"provider": "static", "synthetic": True},
+        "timezone": "Europe/Stockholm",
+        "prices": {"provider": "static", "synthetic": True, "minutes": 15},
         "charger": {"type": "simulated", "power_kw": 7.4},
-        "schedule": {"ready_by": "07:00", "energy_kwh": energy},
+        "schedule": {"ready_by": "07:00", "energy_kwh": energy, "enabled": not trip},
     }
-    cfg = cfgmod.from_dict(raw)
-    tz = cfg.tz
     if live_zone:
-        feed = ElprisetJustNu(live_zone, "SEK", tzname)
-        # last night, because those prices are all published: yesterday 18:00 until this morning
-        d = datetime.now(tz).date() - timedelta(days=1)
-        start = datetime(d.year, d.month, d.day, 18, 0, tzinfo=tz)
-        unit = "SEK"
-    else:
-        feed = StaticPrices(synthetic=True, tz=tzname, minutes=15)
-        d = datetime.now(tz).date()
-        start = datetime(d.year, d.month, d.day, 18, 0, tzinfo=tz)
-        unit = "kr (made-up sample prices)"
+        raw["prices"] = {"provider": "elprisetjustnu", "zone": live_zone}
+    tz = cfgmod.from_dict(raw).tz
+    day = datetime.now(tz).date()
+    if live_zone:  # last night, because those prices are all published
+        day -= timedelta(days=1)
+    start = datetime.combine(day, time(18), tzinfo=tz)
+    ready = datetime.combine(day + timedelta(days=1), time(7), tzinfo=tz)
+    if trip:  # a real calendar file, read the same way as yours would be
+        ics = folder / "calendar.ics"
+        ics.write_text(EVENT.format(kwh=trip, start=ready + timedelta(minutes=30)), encoding="utf-8")
+        raw["calendar"] = {"source": str(ics)}
+        energy = trip
+    cfg = cfgmod.from_dict(raw)
+    unit = "SEK" if live_zone else "kr (made-up sample prices)"
     clock = FakeClock(start)
     car = SimulatedCharger(clock, battery_kwh=BATTERY, soc=soc, max_kw=7.4)
-    store = StateStore(Path(tempfile.mkdtemp(prefix="offpeakev-demo-")))
+    ctl = Controller(cfg, car, build_feed(cfg), clock, StateStore(folder))
+
+    out(f"offpeakev demo: pretend car, {BATTERY:.0f} kWh battery at {soc:.0%}, plugged in at {start:%a %H:%M}.")
     if trip:
-        nxt = (start + timedelta(days=1)).astimezone(tz).replace(hour=18, minute=0)
-        raw["trip"] = [{"ready_by": nxt.isoformat(), "energy_kwh": 40, "label": "trip tomorrow evening"}]
-        cfg = cfgmod.from_dict(raw)
-    ctl = Controller(cfg, car, feed, clock, store)
+        out(
+            f'Calendar: "Drive to the cabin", {ready + timedelta(minutes=30):%a %H:%M}, with the note "offpeakev: {trip:g} kWh".'
+        )
+    out(f"Goal: +{energy:g} kWh by {ready:%a %H:%M}.")
     out(
-        f"offpeakev demo: pretend car {BATTERY:.0f} kWh at {soc:.0%}, plugged in at {start:%a %H:%M}. Goal: +{energy:g} kWh by 07:00."
-    )
-    out(
-        "The charger starts charging the moment you plug in (like most do). offpeakev pauses it and buys the cheap hours.\n"
+        "The pretend charger starts the moment you plug in, like most do. offpeakev pauses it and buys cheaper hours.\n"
     )
 
-    first = await ctl.tick()
-    events = []
-    if first.action in ("start", "stop"):
-        events.append(
-            f"{clock.now().astimezone(tz):%a %H:%M}  {first.action.upper():5} {first.reason}  (battery {car.soc:.0%})"
-        )
-    out("Plan made at plug-in:")
-    for a in first.plan.allocations:
-        out(
-            f"  {a.start.astimezone(tz):%H:%M}-{a.end.astimezone(tz):%H:%M}  {a.kwh:4.1f} kWh at {a.price:.2f}"
-            + ("  (estimate, price not published yet)" if a.estimated else "")
-        )
-    out("")
-    paid, last_total = 0.0, 0.0
-    end = start + timedelta(hours=24 if trip else 13)  # 13 h after 18:00 is 07:00, the deadline
-    while clock.now() < end:
+    def stamp() -> str:
+        return f"{clock.now().astimezone(tz):%a %H:%M}"
+
+    events: list[str] = []
+    warned: dict[str, str] = {}
+    slots: dict[datetime, Slot] = {}  # every price seen, also those dropped from memory after midnight
+    paid = last_total = 0.0
+    first = True
+    while clock.now() < ready:
         res = await ctl.tick()
+        if res.prices_ok is False and first:
+            out(f"No prices: {ctl.prices_error}")
+            return 1
+        if first:
+            out("Plan made at plug-in:")
+            for line in res.plan.lines(tz):
+                out("  " + line)
+            out("")
+            first = False
+        slots.update({s.start: s for s in ctl.slots})
         if res.action in ("start", "stop"):
-            events.append(
-                f"{clock.now().astimezone(tz):%a %H:%M}  {res.action.upper():5} {res.reason}  (battery {car.soc:.0%})"
-            )
-        slot = next((s for s in ctl.slots if s.start <= clock.now() < s.end), None)
-        paid += (car.total_kwh - last_total) * (slot.price if slot else 0.0)
+            events.append(f"{stamp()}  {res.action.upper():5} {res.reason}  (battery {car.soc:.0%})")
+        for w in res.warnings:
+            if w.severity != "info" and w.code not in warned:
+                warned[w.code] = w.message
+                events.append(f"{stamp()}  WARN  {w.message}")
+        now_slot = next((s for s in slots.values() if s.start <= clock.now() < s.end), None)
+        paid += (car.total_kwh - last_total) * (now_slot.price if now_slot else 0.0)
         last_total = car.total_kwh
-        if (
-            res.charger
-            and res.charger.status.value == "suspended_by_car"
-            and not any("full" in e for e in events)
-            and ctl.state.full
-        ):
-            events.append(
-                f"{clock.now().astimezone(tz):%a %H:%M}  FULL  the car stopped drawing current: charger signal, no car login needed"
-            )
+        if ctl.state.full and not any("  FULL " in e for e in events):
+            events.append(f"{stamp()}  FULL  the car stopped drawing current (the charger told us, no car login)")
         clock.advance(60)
     for e in events:
         out(e)
     delivered = car.total_kwh
-    slots = ctl.slots
-    base = naive_cost(slots, start, delivered, 7.4)
+    base = naive_cost(list(slots.values()), start, delivered, 7.4)
     out("")
     out(f"Delivered {delivered:.1f} kWh, battery now {car.soc:.0%}.")
     out(
         f"Paid {paid:.2f} {unit}; charging right at plug-in would have cost {base:.2f}"
         + (f" ({(1 - paid / base) * 100:.0f}% less)." if base > 0 else ".")
     )
-    warn = [w for w in first.warnings if w.severity != "info"]
-    out("Warnings: " + ("none" if not warn else "; ".join(f"{w.code}" for w in warn)))
+    out("Energy price only: no grid fee, tax or charging losses.")
+    out("Warnings: " + (", ".join(warned) or "none"))
     return 0 if delivered > 0 else 1

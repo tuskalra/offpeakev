@@ -113,21 +113,25 @@ def plan(
                         )
                     )
             else:
-                result.skipped[g.id] = left
-                result.warnings.append(
-                    Warn(
-                        "SKIPPED_PRICE_CAP",
-                        f"{g.label or g.id}: {left:.1f} kWh not scheduled, every hour before the deadline is above the price cap {price_cap:g}",
-                        "info",
+                # only what an hour above the cap could have delivered is the owner's choice; the rest is a real shortfall
+                dear = sum(free[i] for i, p in enumerate(pieces) if p.end <= g.deadline and p.price > price_cap)
+                skipped = min(left, dear)
+                if skipped > EPS:
+                    result.skipped[g.id] = skipped
+                    result.warnings.append(
+                        Warn(
+                            "SKIPPED_PRICE_CAP",
+                            f"{g.label or g.id}: {skipped:.1f} kWh not scheduled, the hours left before the deadline cost more than the price cap {price_cap:g}",
+                            "info",
+                        )
                     )
-                )
-                continue
+                left -= skipped
         if left > EPS:
             result.shortfall[g.id] = left
             result.warnings.append(
                 Warn(
                     "DEADLINE_AT_RISK",
-                    f"{g.label or g.id}: only {r - left:.1f} of {r:.1f} kWh can be delivered before {g.deadline.isoformat(timespec='minutes')}",
+                    f"{g.label or g.id}: only {r - left:.1f} of {r:.1f} kWh can be delivered in time",
                     "critical",
                     g.id,
                 )

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timedelta
 
 from . import http
@@ -34,12 +33,13 @@ class Notifier:
             "Priority": PRIORITY.get(w.severity, "default"),
             "Tags": "warning,electric_plug",
         }
-        if self.cfg.token_env and os.environ.get(self.cfg.token_env):
-            headers["Authorization"] = f"Bearer {os.environ[self.cfg.token_env]}"
         try:
+            token = http.read_token(self.cfg.token_env)
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
             await http.post_text(
                 self.cfg.ntfy_url, w.message, headers, allow_http=True
             )  # your own local server is fine
-        except (http.HttpError, ValueError) as e:  # a failing notifier must never stop charging logic
+        except Exception as e:  # noqa: BLE001 - a failing notifier must never stop charging logic
             log.error("notification failed, retrying in 5 minutes: %s", e)
             sent[key] = (now - timedelta(minutes=self.cfg.cooldown_minutes - 5)).isoformat()

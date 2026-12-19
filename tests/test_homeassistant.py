@@ -53,7 +53,9 @@ def ha(monkeypatch):
 
 
 def make(url, **k):
-    return HomeAssistantCharger(RealClock(), url, status_entity="sensor.s", control_entity="switch.c", **k)
+    return HomeAssistantCharger(
+        RealClock(), url, status_entity="sensor.s", control_entity="switch.c", **{"no_watchdog": True, **k}
+    )
 
 
 def test_reads_state_power_energy(ha):
@@ -85,7 +87,13 @@ def test_switch_and_current_control(ha):
     asyncio.run(make(url).start())
     asyncio.run(make(url).stop())
     c = HomeAssistantCharger(
-        RealClock(), url, status_entity="sensor.s", control_entity="number.a", control="current", current_on=13
+        RealClock(),
+        url,
+        status_entity="sensor.s",
+        control_entity="number.a",
+        control="current",
+        current_on=13,
+        no_watchdog=True,
     )
     asyncio.run(c.start())
     asyncio.run(c.stop())
@@ -151,3 +159,107 @@ def test_notifier_cooldown_and_failure(ha):
 
     asyncio.run(go())
     assert len(calls) == 2 and "Åre" in calls[0][1]
+
+
+def test_a_watchdog_is_required(ha):
+    with pytest.raises(ValueError, match="watchdog_timer"):
+        make(ha[0], no_watchdog=False)
+    with pytest.raises(ValueError, match="timer"):
+        make(ha[0], watchdog_timer="switch.x")
+
+
+def test_timer_starts_before_the_pause_and_is_renewed(ha):
+    from offpeakev.clock import FakeClock
+
+    from .conftest import at
+
+    url, _, calls = ha
+    clock = FakeClock(at(2026, 12, 19, 18))
+    c = HomeAssistantCharger(
+        clock, url, status_entity="sensor.s", control_entity="switch.c", watchdog_timer="timer.t", watchdog_minutes=90
+    )
+
+    async def night():
+        await c.stop()
+        await c.keep_paused()  # still fresh
+        clock.advance(31 * 60)
+        await c.keep_paused()
+        await c.start()
+
+    asyncio.run(night())
+    assert [p.removeprefix("/api/services/") for p, _, _ in calls] == [
+        "timer/start",
+        "switch/turn_off",
+        "timer/start",
+        "switch/turn_on",
+        "timer/cancel",
+    ]
+    assert json.loads(calls[0][1]) == {"entity_id": "timer.t", "duration": "01:30:00"}
+
+
+def test_no_pause_without_its_timer(ha, monkeypatch):
+    url, _, calls = ha
+    c = make(url, watchdog_timer="timer.t")
+    real = c._call
+
+    async def call(domain, *a):
+        if domain == "timer":
+            raise ChargerError("no such timer")
+        await real(domain, *a)
+
+    c._call = call
+    with pytest.raises(ChargerError):
+        asyncio.run(c.stop())
+    assert calls == []
+
+
+def test_check_reads_every_entity(ha):
+    url, states, _ = ha
+    assert len(asyncio.run(make(url, watchdog_timer="timer.t").check())) == 2
+    states.update({"switch.c": "on", "timer.t": "idle"})
+    assert asyncio.run(make(url, watchdog_timer="timer.t").check()) == []
+    states["switch.c"] = "unavailable"
+    assert "switch.c" in asyncio.run(make(url).check())[0]
+
+
+def test_token_with_a_line_ending_works_and_a_broken_one_never_leaks(ha, monkeypatch):
+    url, _, _ = ha
+    monkeypatch.setenv("HA_TOKEN", "tok\r\n")
+    assert asyncio.run(make(url).state()).status == Status.CHARGING
+    monkeypatch.setenv("HA_TOKEN", "SUPER\rSECRET")
+    with pytest.raises(ChargerError) as e:
+        asyncio.run(make(url).state())
+    assert "SECRET" not in str(e.value) and "HA_TOKEN" in str(e.value)
+    assert asyncio.run(HaSensorCar(url, "sensor.soc").battery_percent()) is None
+
+
+def test_errors_show_the_host_only():
+    for url in ("http://user:hunter2@127.0.0.1:1/private-abc", "http://user:hunter2@h/private-abc"):
+        with pytest.raises((http.HttpError, ValueError)) as e:
+            asyncio.run(http.get_bytes(url, allow_http="127" in url))
+        assert "hunter2" not in str(e.value) and "private-abc" not in str(e.value)
+
+
+def test_server_that_does_not_speak_http():
+    import socket
+    from datetime import UTC, datetime
+
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def babble():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            c.recv(4096)
+            c.sendall(b"220 mail ready\r\n")
+            c.close()
+
+    threading.Thread(target=babble, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.getsockname()[1]}"
+    with pytest.raises(http.HttpError):
+        asyncio.run(http.get_bytes(url, allow_http=True))
+    n = Notifier(NotifyCfg(ntfy_url=url))
+    asyncio.run(n.warn(Warn("X", "y"), "k", {}, datetime(2026, 12, 19, tzinfo=UTC)))  # must not raise
+    srv.close()

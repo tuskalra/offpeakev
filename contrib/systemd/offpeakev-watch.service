@@ -1,0 +1,8 @@
+[Unit]
+Description=Send a phone message if offpeakev has stopped
+
+[Service]
+Type=oneshot
+ExecStart=%h/offpeakev/.venv/bin/offpeakev status --check --notify
+EnvironmentFile=-%h/.config/offpeakev/env
+StandardOutput=null

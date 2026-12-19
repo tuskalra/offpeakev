@@ -1,54 +1,41 @@
 # Keep it running
 
+offpeakev has to be running to plan your charging, so put it on something that is always on: a Raspberry Pi, a home
+server, the computer that runs Home Assistant. A laptop that sleeps is a poor choice: while it sleeps nothing is
+planned, and your car simply charges as if offpeakev were not there.
+
 ## Linux with systemd
-Put your tokens in `~/.config/offpeakev/env` (one `NAME=value` per line, then `chmod 600` it) and create
-`~/.config/systemd/user/offpeakev.service`, with the path to where you cloned it:
+Put your tokens in `~/.config/offpeakev/env` (one `NAME=value` per line, then `chmod 600` it). The service files expect
+your clone in `~/offpeakev`; edit the path in them if it is elsewhere.
 
-```ini
-[Unit]
-Description=offpeakev
-
-[Service]
-ExecStart=%h/offpeakev/.venv/bin/offpeakev run
-EnvironmentFile=-%h/.config/offpeakev/env
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=default.target
-```
 ```bash
-systemctl --user enable --now offpeakev
+mkdir -p ~/.config/systemd/user
+cp contrib/systemd/* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now offpeakev.service offpeakev-watch.timer
 loginctl enable-linger        # keeps it running when you are not logged in
 journalctl --user -u offpeakev -f
 ```
 
-## Know when it stops
-A program cannot warn you that it has died. `offpeakev status --check` exits with 2 if the last update is more than
-five minutes old and 1 if there is a critical warning, so any monitor can watch it.
+## What happens when it stops
+| | The charger |
+|---|---|
+| You stop it normally | gets its pause taken back at once |
+| It crashes, is killed, or the computer loses power | resumes by itself when the pause runs out, 30 minutes at most. OCPP: the pause has an end time. Home Assistant: the [watchdog timer](CHARGERS.md#2-the-watchdog) |
+| It cannot read the charger, or does not understand its state | the same: the pause is not renewed and runs out |
+| It starts again | it reads what it saved, checks the charger, and continues: energy already delivered still counts |
 
-## Watchdog for Home Assistant
-If offpeakev or its computer dies while the charger is paused, the charger stays paused. This automation in Home
-Assistant switches charging back on in time, whatever happened. Pick an hour that leaves enough time to charge:
+So the worst case is charging at a bad price, not an empty car. Test it once yourself: wait until the charger is
+paused, pull the plug of the computer, and see that charging resumes.
 
-```yaml
-alias: Charger watchdog
-triggers:
-  - trigger: time
-    at: "04:00:00"
-conditions:
-  - condition: state
-    entity_id: switch.my_charger_charging
-    state: "off"
-    for: "12:00:00"
-actions:
-  - action: switch.turn_on
-    target:
-      entity_id: switch.my_charger_charging
-```
-Twelve hours without a single resume is unusual. If offpeakev is alive and did it on purpose, it treats this as a
-charge you started yourself.
+## Know that it stopped
+A program cannot tell you that it has died, so something else must. `offpeakev-watch.timer` above runs
+`offpeakev status --check --notify` every 30 minutes, which messages your phone if the last update is more than five
+minutes old. If the whole computer may die, let another machine do the watching: the watchdog in Home Assistant can
+send you a message too, add a notify action to it.
+
+`status --check` exits with 2 when stale and 1 when there is a critical warning, for any other monitor.
 
 ## Files
-`status.json` in the state directory holds the plan, goals and warnings, for dashboards. `state.json` is its memory;
-deleting it is safe, goals are then counted from zero.
+`status.json` in the state directory holds the plan, goals and warnings, for dashboards. `state.json` is its memory.
+Deleting it is safe while the charger is not paused; goals are then counted from zero.

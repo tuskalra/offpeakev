@@ -100,6 +100,19 @@ class Plan:
                 out.append([a.start, a.end])
         return [(s, e) for s, e in out]
 
+    def lines(self, tz, unit: str = "") -> list[str]:
+        """The plan for people: one line per unbroken stretch of charging."""
+        out = []
+        for s, e in self.windows():
+            parts = [a for a in self.allocations if s <= a.start < e]
+            kwh = sum(a.kwh for a in parts)
+            out.append(
+                f"{s.astimezone(tz):%a %H:%M}-{e.astimezone(tz):%H:%M}  {kwh:5.1f} kWh"
+                f"  at {sum(a.kwh * a.price for a in parts) / kwh:.2f}{unit}"
+                + ("  (partly estimated: not all prices are published yet)" if any(a.estimated for a in parts) else "")
+            )
+        return out
+
     def is_on(self, t: datetime) -> bool:
         return any(s <= t < e for s, e in self.windows())
 

@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import json
 import logging
+import math
+import os
 import shutil
 import signal
 import sys
@@ -17,10 +19,12 @@ from pathlib import Path
 from . import __version__
 from . import config as cfgmod
 from .build import build_car, build_charger, build_feed
+from .chargers.base import ChargerError
 from .clock import RealClock
 from .config import Config, ConfigError
 from .controller import Controller, TickResult
-from .model import Status
+from .model import Status, Warn
+from .notify import Notifier
 from .state import StateStore
 
 log = logging.getLogger("offpeakev")
@@ -45,11 +49,7 @@ def _fmt_plan(res: TickResult, cfg: Config) -> str:
     wins = res.plan.windows()
     if wins:
         lines.append("Planned charging:")
-        for a in res.plan.allocations:
-            lines.append(
-                f"  {a.start.astimezone(tz):%a %H:%M}-{a.end.astimezone(tz):%H:%M}  {a.kwh:5.1f} kWh  at {a.price:.2f} {cfg.prices.currency}/kWh"
-                + ("  (estimate, price not published yet)" if a.estimated else "")
-            )
+        lines += ["  " + ln for ln in res.plan.lines(tz, f" {cfg.prices.currency}/kWh")]
         lines.append(f"  estimated cost {res.plan.cost:.2f} {cfg.prices.currency}")
     else:
         lines.append("Planned charging: none")
@@ -65,7 +65,10 @@ def cmd_init(args) -> int:
         print(f"{dest} already exists (use --force to overwrite)", file=sys.stderr)
         return 1
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(resources.files("offpeakev").joinpath("example_config.toml").read_text())
+    text = resources.files("offpeakev").joinpath("example_config.toml").read_text(encoding="utf-8")
+    dest.unlink(missing_ok=True)
+    with open(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(text)  # readable only by you: a calendar link in it is a password
     print(f"wrote {dest}\nnext: offpeakev check -c {dest}")
     return 0
 
@@ -89,23 +92,28 @@ class _Dry:
         return await self.inner.close()
 
 
-async def _dry_controller(cfg: Config) -> Controller:
-    tmp = Path(tempfile.mkdtemp(prefix="offpeakev-plan-"))
-    real = cfg.state_path / "state.json"
-    if real.exists():
-        shutil.copy(real, tmp / "state.json")
-    clock = RealClock()
-    return Controller(cfg, _Dry(build_charger(cfg, clock)), build_feed(cfg), clock, StateStore(tmp), car=build_car(cfg))
+class _Silent:
+    """`plan` only looks: it sends no notifications."""
+
+    async def warn(self, *_):
+        return None
 
 
 async def cmd_plan(args) -> int:
     cfg = _load(args)
-    ctl = await _dry_controller(cfg)
-    res = await ctl.tick()
+    clock = RealClock()
+    with tempfile.TemporaryDirectory(prefix="offpeakev-plan-") as d:  # works on a copy of the state
+        tmp = StateStore(Path(d))
+        for name in (tmp.path.name, tmp.override_path.name):
+            if (cfg.state_path / name).is_file():
+                shutil.copy(cfg.state_path / name, tmp.dir / name)
+        charger = _Dry(build_charger(cfg, clock))
+        ctl = Controller(cfg, charger, build_feed(cfg), clock, tmp, _Silent(), build_car(cfg))
+        res = await ctl.tick()
+        await charger.close()
     print(_fmt_plan(res, cfg))
     if getattr(ctl.feed, "attribution", ""):
         print(f"\nPrices: {ctl.feed.attribution}")
-    await ctl.charger.close()
     return 1 if any(w.severity == "critical" for w in res.warnings) else 0
 
 
@@ -133,12 +141,21 @@ async def cmd_check(args) -> int:
         st = await charger.state()
         print(f"charger OK: status={st.status.value} power_kw={st.power_kw} session_kwh={st.session_kwh} {st.detail}")
         if st.status == Status.UNKNOWN:
+            print("  this state word is not in status_map, see docs/CHARGERS.md")
+            problems += 1
+        for p in await charger.check() if hasattr(charger, "check") else []:
+            print(f"  problem: {p}")
             problems += 1
     except Exception as e:  # noqa: BLE001
         print(f"charger FAILED: {e}")
         problems += 1
     finally:
         await charger.close()
+    car = build_car(cfg)
+    if car:
+        soc = await car.battery_percent()
+        print("car battery sensor FAILED: no percentage" if soc is None else f"car battery sensor OK: {soc:g} %")
+        problems += soc is None
     if cfg.calendar.source:
         from . import calendar as cal
 
@@ -150,6 +167,14 @@ async def cmd_check(args) -> int:
         except Exception as e:  # noqa: BLE001
             print(f"calendar FAILED: {e}")
             problems += 1
+    if args.notify and cfg.notify.ntfy_url:
+        sent: dict[str, str] = {}
+        await Notifier(cfg.notify).warn(
+            Warn("TEST", "Test message from offpeakev check", "warning"), "t", sent, clock.now()
+        )
+        print("test message sent, look at your phone")
+    if not cfg.notify.ntfy_url:
+        print("note: no [notify] ntfy_url, so warnings reach only the log and status.json, not your phone")
     print("ALL OK" if not problems else f"{problems} problem(s)")
     return 1 if problems else 0
 
@@ -167,6 +192,8 @@ async def cmd_run(args) -> int:
         except NotImplementedError:  # Windows
             signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop.set))
     log.info("offpeakev %s running, tick every %ss. Ctrl-C to stop.", __version__, cfg.safety.tick_seconds)
+    if cfg.charger.type != "simulated" and not cfg.notify.ntfy_url:
+        log.warning("no phone alerts: set [notify] ntfy_url, or nobody sees a warning at night")
     start = getattr(charger, "start_server", None)
     if start:
         await start()
@@ -192,11 +219,20 @@ async def cmd_status(args) -> int:
     except (OSError, ValueError):
         print("no status yet: is `offpeakev run` running?", file=sys.stderr)
         return 2
-    age = (datetime.now().astimezone() - datetime.fromisoformat(data["updated"])).total_seconds()
+    try:
+        age = (datetime.now().astimezone() - datetime.fromisoformat(data["updated"])).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        print("status.json is not readable", file=sys.stderr)
+        return 2
     print(json.dumps(data, indent=2))
     if args.check:
         if age > args.max_age:
-            print(f"STALE: last update {age:.0f}s ago (max {args.max_age}s)", file=sys.stderr)
+            msg = f"last update {age / 60:.0f} min ago: offpeakev is not running, so nothing is being planned"
+            print(f"STALE: {msg}", file=sys.stderr)
+            if args.notify:
+                sent = store.read_alerts()  # remembered between runs, so this does not message you every half hour
+                await Notifier(cfg.notify).warn(Warn("STALE", msg, "critical"), "stale", sent, RealClock().now())
+                store.write_alerts(sent)
             return 2
         if any(w["severity"] == "critical" for w in data.get("warnings", [])):
             print("CRITICAL warning present", file=sys.stderr)
@@ -207,16 +243,19 @@ async def cmd_status(args) -> int:
 async def cmd_override(args) -> int:
     cfg = _load(args)
     store = StateStore(cfg.state_path)
-    until = (datetime.now().astimezone() + timedelta(hours=args.hours)).isoformat()
+    if args.cmd != "release" and not (math.isfinite(args.hours) and 0 < args.hours <= 168):
+        raise ConfigError("--hours must be more than 0 and at most 168")
+    until = (datetime.now().astimezone() + timedelta(hours=args.hours)).isoformat(timespec="minutes")
+    soon = "Takes effect within about a minute, if `offpeakev run` is running."
     if args.cmd == "boost":
         ov = {"boost_until": until}
-        print(f"charging now, until {until}")
+        print(f"will charge until {until}. {soon}")
     elif args.cmd == "hold":
         ov = {"hold_until": until}
-        print(f"charging paused, until {until}")
+        print(f"will not charge until {until}. {soon}")
     else:
         ov = {}
-        print("overrides cleared")
+        print(f"boost and hold cleared. {soon}")
     store.write_override(ov)
     return 0
 
@@ -224,9 +263,9 @@ async def cmd_override(args) -> int:
 def cmd_demo(args) -> int:
     from .demo import run_demo
 
-    return asyncio.run(
-        run_demo(live_zone=args.live_prices, soc=args.soc, energy=args.energy, trip=args.trip, quiet=False)
-    )
+    if not (0 <= args.soc <= 1 and 0 < args.energy <= 1000 and (args.trip is None or 0 < args.trip <= 1000)):
+        raise ConfigError("--soc must be 0 to 1, --energy and --trip more than 0 and at most 1000")
+    return asyncio.run(run_demo(live_zone=args.live_prices, soc=args.soc, energy=args.energy, trip=args.trip))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -242,11 +281,14 @@ def main(argv: list[str] | None = None) -> int:
     p = cfg_arg(sub.add_parser("init", help="write an example config"))
     p.add_argument("--force", action="store_true")
     p.set_defaults(fn=cmd_init)
-    cfg_arg(sub.add_parser("check", help="test config, prices, charger and calendar")).set_defaults(fn=cmd_check)
+    p = cfg_arg(sub.add_parser("check", help="test config, prices, charger and calendar"))
+    p.add_argument("--notify", action="store_true", help="also send a test message to your phone")
+    p.set_defaults(fn=cmd_check)
     cfg_arg(sub.add_parser("plan", help="show what would happen now (sends no commands)")).set_defaults(fn=cmd_plan)
     cfg_arg(sub.add_parser("run", help="run the controller")).set_defaults(fn=cmd_run)
     p = cfg_arg(sub.add_parser("status", help="show the last status written by `run`"))
     p.add_argument("--check", action="store_true", help="exit non-zero if stale or critical (for monitoring)")
+    p.add_argument("--notify", action="store_true", help="with --check: send a phone message if stale")
     p.add_argument("--max-age", type=int, default=300, help="seconds before status counts as stale")
     p.set_defaults(fn=cmd_status)
     for name, helptext in (
@@ -264,18 +306,27 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--live-prices", metavar="ZONE", help="use real prices for SE1-SE4 instead of the built-in sample")
     p.add_argument("--soc", type=float, default=0.30, help="starting battery level 0-1 (default 0.30)")
     p.add_argument("--energy", type=float, default=25.0, help="kWh to add by 07:00 (default 25)")
-    p.add_argument("--trip", action="store_true", help="add a trip the next evening that needs 40 kWh")
+    p.add_argument(
+        "--trip",
+        type=float,
+        nargs="?",
+        const=40.0,
+        metavar="KWH",
+        help="add a calendar event tomorrow morning that asks for this much (default 40; try 120)",
+    )
     p.set_defaults(fn=cmd_demo)
 
     args = ap.parse_args(argv)
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
-    )
+    quiet = logging.ERROR if args.cmd in ("demo", "plan") else logging.INFO  # these print everything themselves
+    logging.basicConfig(level=logging.DEBUG if args.verbose else quiet, format="%(asctime)s %(levelname)s %(message)s")
     try:
         r = args.fn(args)
         return asyncio.run(r) if asyncio.iscoroutine(r) else r
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
+        return 2
+    except (ChargerError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130

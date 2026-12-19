@@ -88,6 +88,10 @@ def test_alarm_inside_event_does_not_change_it():
         ({"prices": {"refresh_minutes": 1}}, "refresh"),
         ({"safety": {"on_no_prices": "panic"}}, "on_no_prices"),
         ({"notify": {"ntfy_url": "ntfy.sh/x"}}, "ntfy_url"),
+        ({"safety": {"price_cap": float("nan")}}, "price_cap"),
+        ({"prices": {"multiplier": -1.0}}, "multiplier"),
+        ({"safety": {"full_detect_minutes": -5}}, "full_detect_minutes"),
+        ({"safety": {"stall_minutes": 0}}, "stall_minutes"),
     ],
 )
 def test_bad_config_is_a_clear_error(raw, msg):
@@ -109,3 +113,31 @@ def test_missing_and_broken_file(tmp_path):
     (tmp_path / "bad.toml").write_text("a = = 1")
     with pytest.raises(ConfigError, match="TOML"):
         cfgmod.load(tmp_path / "bad.toml")
+
+
+@pytest.mark.parametrize("text", ["offpeakev 40 kWh", "offpeakev=40kwh", "offpeakev:40 KWH"])
+def test_forgiving_tags(text):
+    (t,), warns = parse(f"SUMMARY:{text}", "DTSTART:20261224T060000Z")
+    assert t.energy_kwh == 40 and not warns
+
+
+@pytest.mark.parametrize(
+    "text", ["offpeakev: 40", "offpeakev: 40 kW", "offpeakev: lots", "offpeakev: 0 kWh", "offpeakev: 900%"]
+)
+def test_mistyped_tags_are_reported(text):
+    trips, warns = parse(f"SUMMARY:{text}", "DTSTART:20261224T060000Z")
+    assert not trips and warns[0].code == "CALENDAR_TAG_UNREADABLE"
+    assert parse("SUMMARY:Talk about offpeakev", "DTSTART:20261224T060000Z") == ([], [])
+
+
+@pytest.mark.parametrize("text", ["", "<html>Please sign in</html>", "BEGIN:VCALENDAR\r\nBEGIN:VEVENT"])
+def test_something_that_is_not_a_calendar_is_an_error_not_an_empty_one(text):
+    with pytest.raises(ValueError):
+        cal.parse_ics(text, CalendarCfg(), TZ)
+
+
+def test_all_day_event_is_ready_at_the_configured_time():
+    (t,), _ = parse("SUMMARY:offpeakev: 9 kWh", "DTSTART;VALUE=DATE:20261224")
+    assert cal.deadline_for(t, CalendarCfg()) == at(2026, 12, 24, 7)
+    (t,), _ = parse("SUMMARY:offpeakev: 9 kWh", "DTSTART:20261224T070000")
+    assert cal.deadline_for(t, CalendarCfg()) == at(2026, 12, 24, 6, 30)

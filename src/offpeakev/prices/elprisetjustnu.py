@@ -19,12 +19,17 @@ class ElprisetJustNu:
     name = "elprisetjustnu"
     attribution = "Elpriser tillhandahålls av Elpriset just nu.se (https://www.elprisetjustnu.se)"
 
-    def __init__(self, zone: str = "SE3", currency: str = "SEK", tz: str = "Europe/Stockholm", base: str = BASE):
+    def __init__(self, zone: str = "SE3", currency: str = "SEK", base: str = BASE):
         if zone not in ZONES:
             raise ValueError(f"zone must be one of {ZONES}, got {zone!r}")
         if currency not in ("SEK", "EUR"):
             raise ValueError("currency must be SEK or EUR for this feed")
-        self.zone, self.currency, self.tz, self.base = zone, currency, ZoneInfo(tz), base
+        self.zone, self.currency, self.tz, self.base = (
+            zone,
+            currency,
+            ZoneInfo("Europe/Stockholm"),
+            base,
+        )  # the files are per Swedish day, wherever you are
 
     def url_for(self, day) -> str:
         return f"{self.base}/{day:%Y}/{day:%m-%d}_{self.zone}.json"
@@ -53,14 +58,16 @@ class ElprisetJustNu:
         for offset, required in ((0, True), (1, False)):
             day = today + timedelta(days=offset)
             try:
-                rows = await http.get_json(self.url_for(day))
+                slots += self.parse(await http.get_json(self.url_for(day)), self.currency)
+            except PriceError:
+                if required:
+                    raise
             except http.HttpError as e:
                 if e.status == 404 and not required:
                     continue
                 if required:
                     raise PriceError(f"prices for {day} unavailable: {e}") from None
                 continue  # tomorrow failing for any other reason must not hide today's prices
-            slots += self.parse(rows, self.currency)
         if not slots:
             raise PriceError("no prices returned")
         return sorted(slots)

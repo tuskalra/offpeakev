@@ -124,6 +124,11 @@ class SimulatedCharger:
         self.paused = self.idle = False
         self.commands.append((self.clock.now(), "start"))
 
+    async def release(self) -> None:
+        self._advance()
+        self.paused = False
+        self.commands.append((self.clock.now(), "release"))
+
     async def stop(self) -> None:
         if self._fail_commands > 0:
             self._fail_commands -= 1

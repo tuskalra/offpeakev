@@ -1,19 +1,25 @@
 """Control a charger through Home Assistant's REST API. Any charger that Home Assistant already exposes as entities
 works: one entity to allow/pause charging (a switch, or a number for the current limit) and one sensor for the state.
 Docs: https://developers.home-assistant.io/docs/api/rest/ . The token is read from an environment variable, never
-from the config file."""
+from the config file.
+
+A paused charger must never depend on offpeakev staying alive. So before every pause this adapter starts a Home
+Assistant timer, and keeps restarting it while the pause lasts. If offpeakev, its computer or the network dies, the timer
+runs out and an automation inside Home Assistant switches charging back on (docs/CHARGERS.md has it ready to paste)."""
 
 from __future__ import annotations
 
+import logging
 import math
-import os
 import urllib.parse
+from datetime import datetime, timedelta
 
 from .. import http
 from ..clock import Clock
 from ..model import ChargerState, Status
 from .base import ChargerError
 
+log = logging.getLogger("offpeakev")
 DEFAULT_STATUS_MAP: dict[str, list[str]] = {
     # Values are compared lower-case. These are common words, NOT guaranteed for your integration:
     # run `offpeakev check` to see the raw value your sensor reports and add it to the right list.
@@ -45,6 +51,9 @@ class HomeAssistantCharger:
         energy_unit: str = "kWh",
         status_map: dict[str, list[str]] | None = None,
         allow_http: bool = True,
+        watchdog_timer: str = "",
+        watchdog_minutes: int = 30,
+        no_watchdog: bool = False,
     ):
         self.clock = clock
         self.url = url.rstrip("/")
@@ -64,9 +73,24 @@ class HomeAssistantCharger:
             raise ValueError("control must be 'switch' or 'current'")
         if not status_entity or not control_entity:
             raise ValueError("homeassistant charger needs status_entity and control_entity")
+        if not watchdog_timer and not no_watchdog:
+            raise ValueError(
+                "watchdog_timer is missing. Without it a crash could leave your car paused and uncharged. "
+                "docs/CHARGERS.md shows how to make the timer and its automation in Home Assistant"
+            )
+        if watchdog_timer and not watchdog_timer.startswith("timer."):
+            raise ValueError('watchdog_timer must be a Home Assistant timer, e.g. "timer.offpeakev"')
+        if not 10 <= watchdog_minutes <= 240:
+            raise ValueError("watchdog_minutes must be between 10 and 240")
+        self.watchdog_timer = watchdog_timer
+        self.pause_lapse = timedelta(minutes=watchdog_minutes) if watchdog_timer else None
+        self._renewed: datetime | None = None
 
     def _headers(self) -> dict[str, str]:
-        tok = os.environ.get(self.token_env)
+        try:
+            tok = http.read_token(self.token_env)
+        except ValueError as e:
+            raise ChargerError(str(e)) from None
         if not tok:
             raise ChargerError(f"environment variable {self.token_env} (Home Assistant long-lived token) is not set")
         return {"Authorization": f"Bearer {tok}"}
@@ -116,13 +140,51 @@ class HomeAssistantCharger:
         detail = f"status entity says {raw!r}" + ("" if status != Status.UNKNOWN else " (not in status_map)")
         return ChargerState(status, self.clock.now(), power, session, detail)
 
+    async def check(self) -> list[str]:
+        """Problems with the entities that state() does not read. Used by `offpeakev check`."""
+        problems = []
+        for what, entity in (("control_entity", self.control_entity), ("watchdog_timer", self.watchdog_timer)):
+            if not entity:
+                continue
+            try:
+                raw = await self._entity(entity)
+                if raw in ("unavailable", "unknown"):
+                    problems.append(f"{what} {entity} is {raw} in Home Assistant")
+            except ChargerError as e:
+                problems.append(f"{what}: {e}")
+        return problems
+
+    async def _renew(self) -> None:
+        if self.pause_lapse is None:
+            return
+        minutes = int(self.pause_lapse.total_seconds() // 60)
+        await self._call(
+            "timer", "start", {"entity_id": self.watchdog_timer, "duration": f"{minutes // 60:02}:{minutes % 60:02}:00"}
+        )
+        self._renewed = self.clock.now()
+
+    async def keep_paused(self) -> None:
+        """Called every round while we want the car paused: restart the timer well before it runs out."""
+        if self.pause_lapse and (self._renewed is None or self.clock.now() - self._renewed >= self.pause_lapse / 3):
+            await self._renew()
+
     async def start(self) -> None:
+        await self._allow()
+        if self.pause_lapse and self._renewed is not None:
+            self._renewed = None
+            try:
+                await self._call("timer", "cancel", {"entity_id": self.watchdog_timer})
+            except ChargerError as e:  # harmless: the timer would only switch on what is already on
+                log.info("could not cancel the watchdog timer: %s", e)
+
+    async def _allow(self) -> None:
         if self.control == "switch":
             await self._call(self.control_entity.split(".")[0], "turn_on", {"entity_id": self.control_entity})
         else:
             await self._call("number", "set_value", {"entity_id": self.control_entity, "value": self.current_on})
 
     async def stop(self) -> None:
+        await self._renew()  # first the safety net, then the pause: if this fails, nothing is paused
         if self.control == "switch":
             await self._call(self.control_entity.split(".")[0], "turn_off", {"entity_id": self.control_entity})
         else:

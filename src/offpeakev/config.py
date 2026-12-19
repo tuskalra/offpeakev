@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime, time
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 
 class ConfigError(Exception):
@@ -76,6 +77,7 @@ class SafetyCfg:
     power_derate: float = 0.9  # plan with this share of the power (taper, safety)
     tick_seconds: int = 60
     bridge_gap_minutes: int = 15  # keep charging through pauses shorter than this (spares the charger's relay)
+    min_switch_minutes: int = 10  # at least this long between switching on and off, to spare the relay
     command_grace_seconds: int = 180  # a charger may take this long to show the effect of a command
     unreachable_warn_after: int = 3  # consecutive failed reads before a warning
     prices_stale_hours: float = 6.0
@@ -124,6 +126,8 @@ def _check_type(path: str, name: str, value: Any, typ: Any) -> Any:
     if "float" in t and "str" not in t.replace("str |", ""):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ConfigError(f"{path}{name}: expected a number, got {value!r}")
+        if not math.isfinite(value):
+            raise ConfigError(f"{path}{name}: {value} is not a usable number")
         return float(value)
     if t in ("int", "<class 'int'>"):
         if isinstance(value, bool) or not isinstance(value, int):
@@ -212,35 +216,53 @@ def from_dict(raw: dict) -> Config:
     return cfg
 
 
+# (section, setting): lowest, highest. A value outside would silently switch off a safety rule or never make sense.
+RANGES = {
+    ("prices", "multiplier"): (0.01, 1000),
+    ("prices", "add"): (-1000, 1000),
+    ("prices", "refresh_minutes"): (5, 360),  # at least 5: be kind to free price services
+    ("charger", "power_kw"): (0.5, 350),
+    ("schedule", "energy_kwh"): (0, 1000),
+    ("schedule", "trip_window_hours"): (1, 168),
+    ("calendar", "refresh_minutes"): (5, 360),
+    ("calendar", "buffer_minutes"): (0, 1440),
+    ("safety", "price_cap"): (0, 100000),
+    ("safety", "full_detect_minutes"): (2, 120),
+    ("safety", "stall_minutes"): (5, 120),
+    ("safety", "stall_kw"): (0.05, 1.3),
+    ("safety", "manual_max_hours"): (0.25, 168),
+    ("safety", "power_derate"): (0.1, 1.0),
+    ("safety", "tick_seconds"): (10, 300),
+    ("safety", "bridge_gap_minutes"): (0, 120),
+    ("safety", "min_switch_minutes"): (0, 30),
+    ("safety", "command_grace_seconds"): (0, 1800),
+    ("safety", "unreachable_warn_after"): (1, 60),
+    ("safety", "prices_stale_hours"): (1, 48),
+    ("safety", "plug_warn_hours"): (0, 168),
+    ("car", "battery_kwh"): (0, 1000),
+    ("notify", "cooldown_minutes"): (5, 10080),
+}
+
+
 def validate(cfg: Config) -> None:
+    for (section, name), (low, high) in RANGES.items():
+        v = getattr(getattr(cfg, section), name)
+        if v is not None and not low <= v <= high:
+            raise ConfigError(f"{section}.{name} must be between {low:g} and {high:g}, got {v:g}")
     try:
         ZoneInfo(cfg.timezone)
     except (ZoneInfoNotFoundError, ValueError):
+        if not available_timezones():
+            raise ConfigError("this computer has no time zone data. Install it with: pip install tzdata") from None
         raise ConfigError(f"timezone {cfg.timezone!r} is not a valid IANA name, e.g. Europe/Stockholm") from None
     if cfg.prices.provider not in ("elprisetjustnu", "awattar", "entsoe", "static"):
         raise ConfigError(f"prices.provider {cfg.prices.provider!r}: use elprisetjustnu, awattar, entsoe or static")
     if cfg.charger.type not in ("simulated", "homeassistant", "ocpp"):
         raise ConfigError(f"charger.type {cfg.charger.type!r}: use simulated, homeassistant or ocpp")
-    if not 0.5 <= cfg.charger.power_kw <= 350:
-        raise ConfigError("charger.power_kw must be between 0.5 and 350")
     if cfg.safety.on_no_prices not in ("charge_now", "wait"):
         raise ConfigError("safety.on_no_prices must be charge_now or wait")
-    if not 0.1 <= cfg.safety.power_derate <= 1.0:
-        raise ConfigError("safety.power_derate must be between 0.1 and 1.0")
-    if cfg.safety.tick_seconds < 10:
-        raise ConfigError("safety.tick_seconds must be at least 10")
-    if cfg.prices.refresh_minutes < 5:
-        raise ConfigError("prices.refresh_minutes must be at least 5 (be kind to free price services)")
-    if cfg.calendar.refresh_minutes < 5:
-        raise ConfigError("calendar.refresh_minutes must be at least 5")
-    if cfg.safety.price_cap is not None and cfg.safety.price_cap < 0:
-        raise ConfigError("safety.price_cap must not be negative")
     if cfg.car.adapter not in ("none", "ha_sensor"):
         raise ConfigError("car.adapter must be none or ha_sensor")
-    if cfg.schedule.energy_kwh < 0 or cfg.schedule.energy_kwh > 1000:
-        raise ConfigError("schedule.energy_kwh must be between 0 and 1000")
-    if not 1 <= cfg.schedule.trip_window_hours <= 168:
-        raise ConfigError("schedule.trip_window_hours must be between 1 and 168")
     parse_time(cfg.schedule.ready_by, "schedule.ready_by")
     parse_time(cfg.calendar.all_day_ready_by, "calendar.all_day_ready_by")
     if cfg.schedule.target_percent is not None:
@@ -259,9 +281,11 @@ def validate(cfg: Config) -> None:
 def load(path: str | os.PathLike) -> Config:
     p = Path(path).expanduser()
     try:
-        raw = tomllib.loads(p.read_text())
+        raw = tomllib.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise ConfigError(f"config file not found: {p}  (create one with: offpeakev init)") from None
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"cannot read {p}: {e}") from None
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{p}: not valid TOML: {e}") from None
     return from_dict(raw)
