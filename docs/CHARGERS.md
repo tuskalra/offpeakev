@@ -59,6 +59,7 @@ resumes: it runs out and switches on what is already on.
 
 ```yaml
 alias: offpeakev watchdog
+mode: restart
 triggers:
   - trigger: event
     event_type: timer.finished
