@@ -72,7 +72,7 @@ def test_alarm_inside_event_does_not_change_it():
         ({"safety": {"price_capp": 1}}, "price_capp"),
         ({"saftey": {}}, "saftey"),
         ({"timezone": "Mars/Base"}, "timezone"),
-        ({"charger": {"type": "tesla"}}, "charger.type"),
+        ({"charger": {"type": "unheard-of"}}, "charger.type"),
         ({"charger": {"type": "simulated", "ocpp": {"port": 1}}}, "charger.ocpp"),
         ({"charger": {"power_kw": "7"}}, "number"),
         ({"charger": 5}, "charger"),
