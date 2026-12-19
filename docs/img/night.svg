@@ -62,9 +62,8 @@
 <text x="415.2" y="286" fill="#93a1b8" font-size="12" text-anchor="middle">00:00</text>
 <text x="538.3" y="286" fill="#93a1b8" font-size="12" text-anchor="middle">02:00</text>
 <text x="661.4" y="286" fill="#93a1b8" font-size="12" text-anchor="middle">04:00</text>
-<text x="784.5" y="286" fill="#93a1b8" font-size="12" text-anchor="middle">06:00</text>
 <text x="846.0" y="286" fill="#93a1b8" font-size="12" text-anchor="end">07:00</text>
-<text x="46" y="32" fill="#e8eef9" font-size="15" font-weight="600">Plugged in at 18:00, ready by 07:00</text>
+<text x="46" y="32" fill="#e8eef9" font-size="15" font-weight="600">Plugged in at 18:00, ready by 07:00. Price per kWh</text>
 <rect x="560" y="21" width="12" height="12" rx="2" fill="#3ddc97"/><text x="578" y="32" fill="#e8eef9" font-size="13">charging</text>
 <rect x="648" y="21" width="12" height="12" rx="2" fill="#4a5a78"/><text x="666" y="32" fill="#e8eef9" font-size="13">paused (sample prices)</text>
 </svg>
