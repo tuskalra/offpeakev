@@ -1,6 +1,7 @@
 """Whole days with the simulated charger, including everything that can go wrong."""
 
 import asyncio
+import atexit
 import json
 from datetime import timedelta
 
@@ -15,6 +16,11 @@ from offpeakev.prices.base import PriceError
 from offpeakev.state import StateStore
 
 from .conftest import at, hourly
+
+LOOP = (
+    asyncio.Runner()
+)  # one event loop for all rounds: a new one for every simulated minute is slow, most of all on Windows
+atexit.register(LOOP.close)
 
 
 class Feed:
@@ -52,7 +58,7 @@ class Rig:
         self.ctl = Controller(self.cfg, self.sim, self.feed, self.clock, self.store, car=self.car)
 
     def tick(self):
-        r = asyncio.run(self.ctl.tick())
+        r = LOOP.run(self.ctl.tick())
         for w in r.warnings:
             self.seen.setdefault(w.code, w)
         return r
