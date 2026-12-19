@@ -13,6 +13,7 @@ from offpeakev import cli, http
 from offpeakev import config as cfgmod
 from offpeakev.build import build_charger
 from offpeakev.calendar import parse_ics
+from offpeakev.cars.ha_sensor import HaSensorCar
 from offpeakev.chargers.base import ChargerError
 from offpeakev.chargers.homeassistant import HomeAssistantCharger
 from offpeakev.chargers.simulated import SimulatedCharger
@@ -721,6 +722,149 @@ def test_a_damaged_saved_warning_does_not_stop_the_charging(tmp_path, bad):
     raw = json.loads(rig.store.path.read_text())
     until = (rig.start + timedelta(hours=12)).isoformat()
     raw["sticky"] = [{"code": "X", "message": "y", "severity": "critical", "until": until, "goal": ""} | bad]
+    rig.store.path.write_text(json.dumps(raw))
+    rig.boot()
+    assert "error" not in rig.tick().reason and "error" not in rig.tick().reason
+
+
+# ---- fourth outside check -----------------------------------------------------------------------------------------
+
+
+def test_a_battery_reading_from_before_the_drive_is_not_believed(tmp_path, monkeypatch):
+    car = HaSensorCar("http://localhost", "sensor.battery")
+    rig = Rig(
+        tmp_path,
+        sim={"soc": 0.85},
+        prices=[1] * 30,
+        car=car,
+        car_table={"adapter": "ha_sensor", "battery_kwh": 60},
+        schedule={"target_percent": 80, "must_reach": True, "energy_kwh": 10, "ready_by": "23:00"},
+    )
+    shown = {"state": "85", "last_updated": rig.start.isoformat(), "last_reported": rig.start.isoformat()}
+
+    async def read(*_, **__):
+        return shown
+
+    monkeypatch.setattr(http, "read_token", lambda *_: "x")
+    monkeypatch.setattr(http, "get_json", read)
+    rig.run(0.25)
+    assert not rig.seen
+    rig.sim.unplug()
+    rig.run(1.5)
+    rig.sim.drive(15)
+    rig.sim.plug_in()
+    rig.run(0.5)
+    assert rig.sim.session_kwh > 1 and "CAR_SOC_UNKNOWN" in rig.seen
+    shown.update(state="75", last_updated=rig.clock.now().isoformat(), last_reported=rig.clock.now().isoformat())
+    goal = rig.tick().goals[0]
+    assert goal["energy_kwh"] == pytest.approx(3)  # it reported again: 75 to 80% of 60 kWh
+
+
+def swapped(tmp_path, meter_fails):
+    rig = Rig(tmp_path, prices=[1] * 17, safety={"tick_seconds": 300}, **trip(2, "2026-12-20T07:00"))
+    ha = PretendHA(rig.clock)
+    rig.ctl.charger = ha.box
+
+    async def read(entity):
+        if meter_fails and entity == "sensor.e":
+            if not ha.real.plugged:
+                raise ChargerError("HTTP 503")
+            return {"state": str(100 + ha.real.total_kwh)}
+        return await ha.read(entity)
+
+    ha.box._read = read
+    for minute in range(300):
+        if minute == 31:
+            assert ha.real.paused
+            ha.real.unplug()
+        if minute == (36 if meter_fails else 34):
+            ha.real.plug_in()
+            ha.real.paused = "turn_on" not in ha.calls
+        if minute % 5 == 0:
+            rig.tick()
+        rig.clock.advance(60)
+    return ha.real.session_kwh
+
+
+def test_the_second_car_gets_its_energy_after_a_quick_swap(tmp_path):
+    assert swapped(tmp_path, meter_fails=False) >= 1.9
+
+
+def test_unplugging_gets_through_when_the_meter_fails(tmp_path):
+    assert swapped(tmp_path, meter_fails=True) >= 1.9
+
+
+def test_a_counter_that_restarts_when_we_resume_is_the_same_car(tmp_path):
+    rig = Rig(tmp_path, prices=[1, 9, 1, 1], schedule={"ready_by": "22:00", "energy_kwh": 10})
+    real, since = rig.sim.state, {"kwh": 0.0}
+
+    async def state():
+        s = await real()
+        return replace(s, session_kwh=s.session_kwh - since["kwh"])
+
+    async def start(go=rig.sim.start):
+        since["kwh"] = rig.sim.session_kwh
+        await go()
+
+    rig.sim.state, rig.sim.start = state, start
+    rig.run(4)
+    assert since["kwh"] > 0 and rig.sim.total_kwh == pytest.approx(10, abs=0.3)
+
+
+def test_a_lifetime_meter_that_is_almost_right_adds_nothing(tmp_path):
+    rig = Rig(tmp_path, prices=[1, 1, 1], charger={"power_kw": 11}, sim={"max_kw": 6}, **trip(7))
+    rig.sim.session_meter = False
+    real = rig.sim.state
+
+    async def state():
+        s = await real()
+        return replace(s, session_kwh=1 + s.session_kwh if rig.clock.now() >= rig.start + timedelta(hours=1) else None)
+
+    rig.sim.state = state
+    rig.run(2)
+    assert rig.sim.total_kwh >= 6.9
+
+
+def test_a_slow_meter_does_not_pay_a_trip_with_older_energy(tmp_path):
+    rig = Rig(
+        tmp_path,
+        prices=[1, 1, 1],
+        schedule={"ready_by": "20:00", "energy_kwh": 4.5, "trip_window_hours": 1},
+        trip=[{"ready_by": "2026-12-19T19:30", "energy_kwh": 3}],
+        sim={"max_kw": 6},
+        charger={"power_kw": 6},
+    )
+    real = rig.sim.state
+
+    async def state():
+        s = await real()
+        return replace(s, session_kwh=s.session_kwh if minute % 45 == 0 else minute // 45 * 4.5)
+
+    rig.sim.state = state
+    for minute in range(46):  # noqa: B007 - `state` reads it
+        res = rig.tick()
+        rig.clock.advance(60)
+    assert {g["label"][:4]: g["remaining_kwh"] for g in res.goals} == {"trip": 1.5, "dail": 0}
+
+
+def test_the_picture_remembers_that_it_was_charging(tmp_path):
+    rig = Rig(tmp_path, prices=[1], **trip(5))
+    history = History(tmp_path / "history.json")
+    history.update(rig.ctl, rig.tick())
+    history.save(rig.store)
+    assert history.was_charging and History(rig.store.dir / "history.json").was_charging
+
+
+@pytest.mark.parametrize("what", ["goal", "trip"])
+def test_damaged_ids_in_the_memory_do_not_stop_the_charging(tmp_path, what):
+    rig = Rig(tmp_path, prices=[1, 1], **trip(2))
+    rig.tick()
+    raw = json.loads(rig.store.path.read_text())
+    if what == "goal":
+        next(iter(raw["goals"].values()))["id"] = "other"
+    else:
+        when = rig.start.isoformat()
+        raw["trips"] = [{"id": [], "start": when, "energy_kwh": 2, "percent": None, "label": "x", "all_day": False}]
     rig.store.path.write_text(json.dumps(raw))
     rig.boot()
     assert "error" not in rig.tick().reason and "error" not in rig.tick().reason

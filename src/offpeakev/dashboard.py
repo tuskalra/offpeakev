@@ -75,6 +75,7 @@ class History:
             self.plugged_at = _stamp(raw.get("plugged_at"))
             self.last_at = _stamp(raw.get("last_at"))
             self.last_total = None if raw.get("last_total") is None else float(raw["last_total"])
+            self.was_charging = raw.get("was_charging") is True
             self.charged_in = {_stamp(k): float(h) for k, h in raw.get("charged_in", [])}
         except FileNotFoundError:
             pass
@@ -158,6 +159,7 @@ class History:
                 "plugged_at": self.plugged_at,
                 "last_at": self.last_at,
                 "last_total": self.last_total,
+                "was_charging": self.was_charging,
                 "charged_in": [[k, h] for k, h in self.charged_in.items()],
             }
         )

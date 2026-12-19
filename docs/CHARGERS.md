@@ -54,7 +54,7 @@ resumes: it runs out and switches on what is already on.
 1. In Home Assistant: Settings, Devices & services, Helpers, Create helper, **Timer**. Name it `offpeakev` and tick
    **Restore**.
 2. Settings, Automations & scenes, Create automation, menu (three dots), Edit in YAML. Paste this, with your own
-   switch, and save:
+   switch, your own status sensor and the word it shows when charging is paused, and save:
 
 ```yaml
 alias: offpeakev watchdog
@@ -71,20 +71,28 @@ conditions:
   - condition: state
     entity_id: timer.offpeakev
     state: idle
-  - condition: not
+  - condition: or
     conditions:
       - condition: state
         entity_id: switch.my_charger_charging
-        state: "on"
+        state: "off"
+      - condition: state
+        entity_id: sensor.my_charger_status
+        state: "paused"
 actions:
   - action: switch.turn_on
     target:
       entity_id: switch.my_charger_charging
   - delay: "00:01:00"
   - if:
-      - condition: state
-        entity_id: switch.my_charger_charging
-        state: "off"
+      - condition: or
+        conditions:
+          - condition: state
+            entity_id: switch.my_charger_charging
+            state: "off"
+          - condition: state
+            entity_id: sensor.my_charger_status
+            state: "paused"
     then:
       - action: persistent_notification.create
         data:
@@ -95,7 +103,7 @@ actions:
    duration of 10 seconds. The charger must switch on when it ends.
 
 The second trigger covers a power cut in which Home Assistant was down when the timer ended. The third tries again if the
-charger ignored the command. It also means that a pause you set by hand ends within five minutes while offpeakev is not
+charger ignored the command; it looks at the status sensor too, because some switches show "on" although nothing happened. It also means that a pause you set by hand ends within five minutes while offpeakev is not
 pausing: switch the automation off if you want the charger to stay off. `watchdog_minutes`
 (30, between 10 and 240) is how long a pause may outlive offpeakev. With `control = "current"`, let the automation set
 the number back to your normal current instead. If you have another safety net, `no_watchdog = true` turns this off.

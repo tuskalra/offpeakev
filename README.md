@@ -130,7 +130,7 @@ software that depends on your charger obeying, so look at the first nights and s
 | Situation | What it does |
 |---|---|
 | offpeakev crashes or loses power while the charger is paused | The pause is made to run out by itself, after 30 minutes unless you change that. With Home Assistant an automation you add does this. [How, and how to test it on yours](docs/RUNNING.md#what-happens-when-it-stops) |
-| offpeakev is stopped normally | Takes back its pause at once |
+| offpeakev is stopped normally | Takes back its pause. If the charger does not answer, the pause runs out as above |
 | offpeakev starts again | Continues where it was. Energy already delivered still counts, unless the car may have been driven meanwhile |
 | Charger unreachable, faulty, or in a state it does not know | Sends nothing and warns. A pause already sent runs out |
 | Prices unavailable | Charges now and warns, whatever your price cap. Change with `on_no_prices = "wait"` |

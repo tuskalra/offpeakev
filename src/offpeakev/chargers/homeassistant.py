@@ -146,6 +146,8 @@ class HomeAssistantCharger:
         status = self.map_status(raw)
         power = session = None
         stale = False
+        if status == Status.UNPLUGGED:  # must get through, even if one of the other sensors fails
+            return ChargerState(status, self.clock.now(), detail=f"status entity says {raw!r}")
         if self.power_entity:
             data = await self._read(self.power_entity)
             v, stale = self._num(str(data.get("state"))), self._old(data)

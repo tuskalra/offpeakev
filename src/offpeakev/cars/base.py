@@ -7,6 +7,8 @@ from typing import Protocol
 
 
 class Car(Protocol):
+    # Optional, read with getattr: `read_at`, when the car reported that value. Without it every value counts as new.
+
     async def battery_percent(self) -> float | None:
         """Current battery %, or None if unknown. Must never raise."""
         ...

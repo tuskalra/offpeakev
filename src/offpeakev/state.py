@@ -61,6 +61,8 @@ class State:
     meter_changed_at: str | None = None  # last time the energy counter moved (some update only every few minutes)
     estimated_kwh: float = 0.0  # part of the ledger that is estimated, until the counter is readable again
     guessed_kwh: float = 0.0  # the part of that for which there was no fresh reading at all
+    unmetered_kwh: float = 0.0  # what must have flowed since the counter last moved; not in the ledger yet
+    soc_from: str | None = None  # a battery % from before this moment is not believed: the car may have been driven
     rate_at: str | None = None  # start of the current power measurement from the energy counter
     rate_kwh: float = 0.0
     observed_kw: float | None = None
@@ -107,6 +109,8 @@ class StateStore:
         try:
             raw = json.loads(self.path.read_text())
             goals = {k: _checked(GoalRec, v) for k, v in raw.pop("goals", {}).items()}
+            if any(k != g.id for k, g in goals.items()):
+                raise ValueError("goal ids do not match")
             st = _checked(State, raw)
             st.goals = goals
             for t in st.trips:
@@ -129,6 +133,7 @@ class StateStore:
                 st.last_readable,
                 st.meter_changed_at,
                 st.rate_at,
+                st.soc_from,
             ]
             required = [g.deadline for g in goals.values()] + [w["until"] for w in st.sticky] + [*st.warn_sent.values()]
             for s in [

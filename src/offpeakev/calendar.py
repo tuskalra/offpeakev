@@ -31,6 +31,8 @@ class Trip:
     @classmethod
     def load(cls, d: dict) -> Trip:
         trip = cls(**{**d, "start": datetime.fromisoformat(d["start"])})
+        if not isinstance(trip.id, str) or not isinstance(trip.label, str):
+            raise ValueError("not a usable trip")
         if trip.start.tzinfo is None or not isinstance(trip.energy_kwh or trip.percent, (int, float)):
             raise ValueError("not a usable trip")
         return trip
