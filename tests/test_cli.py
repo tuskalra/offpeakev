@@ -40,6 +40,8 @@ def test_demo_trip(capsys):
     assert cli.main(["demo", "--trip", "40", "--plug-in", "03:00"]) == 0
     out = capsys.readouterr().out
     assert "only 26.6 of 40.0 kWh can be delivered in time" in out and "about the same" in out
+    assert cli.main(["demo", "--soc", "1"]) == 1  # a full car: nothing delivered, and no crash
+    assert "Delivered 0.0 kWh" in capsys.readouterr().out
     for bad in ("09:00", "noon"):
         assert cli.main(["demo", "--plug-in", bad]) == 2
 

@@ -130,7 +130,7 @@ async def _run(folder: Path, live_zone, soc: float, energy: float, trip, plug_in
     out(f"Delivered {delivered:.1f} kWh, battery now {car.soc:.0%}.")
     out(
         f"Paid {paid:.2f} {unit}; charging right at plug-in would have cost {base:.2f}"
-        + (" (about the same)." if abs(base - paid) < base / 100 else f" ({(1 - paid / base) * 100:.0f}% less).")
+        + (" (about the same)." if abs(base - paid) <= base / 100 else f" ({(1 - paid / base) * 100:.0f}% less).")
     )
     out("Energy price only: no grid fee, tax or charging losses.")
     out("Warnings: " + (", ".join(warned) or "none"))
