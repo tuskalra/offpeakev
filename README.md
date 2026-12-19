@@ -12,8 +12,9 @@ get you ready on time, and pauses and resumes the charger. When the car stops dr
 ![A city where each house is a quarter of an hour, and its height is the electricity price. The tall red evening towers are dark; the low houses after midnight are lit, because that is when the car charges.](docs/img/night.jpg)
 *A simulated night: prices and charging times are from the built-in demo.*
 
-> **Version 0.1. Tested with a simulator, a real Home Assistant and a simulated OCPP charger. Nobody has confirmed it on
-> a physical charger yet.** Trying the demo is safe. With your own charger, stay at home the first nights.
+> **Version 0.1. Tested on one real charger and car** (a Zaptec Pro, through Home Assistant) **for about an hour.** It started,
+> paused, started again, and the car still charged after offpeakev was killed on purpose. Trying the demo is safe.
+> Your charger may behave differently, so stay at home the first nights. [What was tested](docs/CHARGERS.md#tested-chargers)
 
 ## Try it now, without a charger
 
@@ -88,7 +89,7 @@ Home Assistant from a battery % sensor. Both are more mature; if one fits you, u
 | | Status |
 |---|---|
 | Simulated charger | Works, for trying and testing |
-| A charger that **Home Assistant** can switch on and off (or set the current of) and whose state it shows | Tested with a real Home Assistant 2026.12 and a pretend charger in it. **Not yet on a physical charger** |
+| A charger that **Home Assistant** can switch on and off (or set the current of) and whose state it shows | **Tested on one real charger**, a Zaptec Pro. [Details](docs/CHARGERS.md#tested-chargers) |
 | **OCPP 1.6J** charger that can be pointed at your own server | New. Tested with a simulated charger. **Looking for the first person to [confirm it on a real one](https://github.com/tuskalra/offpeakev/issues/new?template=charger_report.yml)** |
 | Prices: Sweden SE1-SE4 ([elprisetjustnu.se](https://www.elprisetjustnu.se)), Germany and Austria ([aWATTar](https://www.awattar.de)) | Checked against the live services on 19 December 2026 |
 | Prices: other European zones through [ENTSO-E](https://transparency.entsoe.eu) with your own token | Experimental, not yet checked against the live service |

@@ -1,9 +1,20 @@
 # Connect your charger
 
-**Nobody has confirmed offpeakev on a physical charger yet.** Treat the first nights as a test: `offpeakev check`, then
+**Only one physical charger has been tried so far.** Treat the first nights as a test: `offpeakev check`, then
 `offpeakev plan`, then `offpeakev run` while you are at home, and not the night before an important trip.
 
 You can always go back: stop offpeakev and it takes back its pause, then use your charger's own app as before.
+
+## Tested chargers
+| Charger | Connected through | Result |
+|---|---|---|
+| Zaptec Pro, with a Tesla Model Y | Home Assistant 2026.12, as a switch and a state sensor made for the test. Not the Zaptec integration | 19 December 2026, about an hour with made-up prices. Started, paused, started again, and gave the charger back when stopped. Killed while paused: the watchdog (set to 10 minutes) had the car charging again after just under 10. The car confirmed the charging, up to 11 kW |
+
+What that test taught us: the first start needed a second try, and the first pause took about 8 minutes to hold, while offpeakev
+repeated it every minute. It now waits for the charger to react. The new version paused the charger once, within seconds, but
+such a slow reaction has only been replayed in the automated tests.
+
+Tried yours? Please fill in a [charger report](https://github.com/tuskalra/offpeakev/issues/new?template=charger_report.yml).
 
 ## Home Assistant
 ### 1. The charger
