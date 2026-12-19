@@ -9,8 +9,8 @@
 offpeakev watches your *charger*, not your car. It looks up the electricity prices, picks the cheapest hours that still
 get you ready on time, and pauses and resumes the charger. When the car stops drawing current, it stops buying.
 
-![A city where each house is a quarter of an hour, and its height is the electricity price. The tall red evening towers are dark; the low houses after midnight are lit, because that is when the car charges.](docs/img/night.jpg)
-*A simulated night: prices and charging times are from the built-in demo.*
+[![The dashboard playing a simulated night: a street of houses, each as tall as the electricity price at that time. A small car drives through the night, and the low houses light up while it charges.](docs/img/dashboard.gif)](https://tuskalra.github.io/offpeakev/)
+*The built-in dashboard playing a simulated night with made-up prices. The taller the house, the higher the price.*
 
 > **Version 0.1. Tested on one real charger and car** (a Zaptec Pro, through Home Assistant) **for about an hour.** It started,
 > paused, started again, and the car still charged after offpeakev was killed on purpose. Trying the demo is safe.
@@ -152,8 +152,13 @@ config file. Details: [SECURITY.md](SECURITY.md) and [docs/SECURITY-REVIEW.md](d
 Repeating calendar events, a Home Assistant integration installable from HACS, more price zones. Not planned: vehicle to
 grid, or chargers whose makers forbid third-party control.
 
+## How it was made
+
+Most of the code, tests and docs were written with an AI coding assistant, Claude Code, for a problem the owner has at home. That is why
+there are so many tests, and why it was tried on a real charger before it was published. Judge it by those.
+
 ## Contributing, credits, licence
 
-[CONTRIBUTING.md](CONTRIBUTING.md) explains how to help. Swedish prices come from
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to help, [MAINTAINING.md](MAINTAINING.md) what you can expect back. Swedish prices come from
 [Elpriset just nu.se](https://www.elprisetjustnu.se). No code was copied from other projects.
 MIT licence. Product names belong to their owners; offpeakev is not affiliated with any of them.
