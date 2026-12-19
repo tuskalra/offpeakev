@@ -137,7 +137,7 @@ def test_ocpp_start_problems_give_one_clear_line(tmp_path, capsys, monkeypatch):
     import socket
 
     busy = socket.create_server(("127.0.0.1", 0))
-    base = f'state_dir = "{tmp_path.as_posix()}"\n[charger]\ntype = "ocpp"\n[charger.ocpp]\ncharge_point_id = "x"\n'
+    base = f'state_dir = "{tmp_path.as_posix()}"\n[charger]\ntype = "ocpp"\n[charger.ocpp]\ncharge_point_id = "x"\nhost = "127.0.0.1"\n'
     c = tmp_path / "c.toml"
     c.write_text(base + f"port = {busy.getsockname()[1]}\n")
     assert cli.main(["run", "-c", str(c)]) == 2

@@ -60,7 +60,7 @@ class StaticPrices:
                 out += synthetic_day(datetime(d.year, d.month, d.day, tzinfo=self.tz), self.minutes)
             return out
         try:
-            rows = json.loads(Path(self.file).expanduser().read_text())  # type: ignore[arg-type]
+            rows = json.loads(Path(self.file).expanduser().read_text(encoding="utf-8"))  # type: ignore[arg-type]
             slots = [
                 Slot(datetime.fromisoformat(r["start"]), float(r.get("minutes", 60)), float(r["price"])) for r in rows
             ]

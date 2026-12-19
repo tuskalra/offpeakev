@@ -103,7 +103,7 @@ def test_example_config_loads():
     import tomllib
     from importlib import resources
 
-    raw = tomllib.loads(resources.files("offpeakev").joinpath("example_config.toml").read_text())
+    raw = tomllib.loads(resources.files("offpeakev").joinpath("example_config.toml").read_text(encoding="utf-8"))
     assert cfgmod.from_dict(raw).charger.type == "simulated"
 
 

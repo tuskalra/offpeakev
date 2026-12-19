@@ -40,6 +40,7 @@ offpeakev = ["*.toml"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+faulthandler_timeout = 120  # a hanging test shows where it hangs
 
 [tool.ruff]
 line-length = 120
