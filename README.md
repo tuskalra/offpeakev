@@ -78,7 +78,7 @@ Home Assistant from a battery % sensor. Both are more mature; if one fits you, u
 |---|---|
 | Simulated charger | Works, for trying and testing |
 | A charger that **Home Assistant** can switch on and off (or set the current of) and whose state it shows | Tested with a real Home Assistant 2026.12 and a pretend charger in it. **Not yet on a physical charger** |
-| **OCPP 1.6J** charger that can be pointed at your own server | Experimental. Tested with a simulated charger over a real connection. **Not yet on a physical charger** |
+| **OCPP 1.6J** charger that can be pointed at your own server | New. Tested with a simulated charger. **Looking for the first person to [confirm it on a real one](https://github.com/tuskalra/offpeakev/issues/new?template=charger_report.yml)** |
 | Prices: Sweden SE1-SE4 ([elprisetjustnu.se](https://www.elprisetjustnu.se)), Germany and Austria ([aWATTar](https://www.awattar.de)) | Checked against the live services on 19 December 2026 |
 | Prices: other European zones through [ENTSO-E](https://transparency.entsoe.eu) with your own token | Experimental, not yet checked against the live service |
 

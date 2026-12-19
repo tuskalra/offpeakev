@@ -691,6 +691,9 @@ class Controller:
         if not want_on and charging and st.owned:
             if recently and not forced and st.commanded == "on" and remaining > EPS:
                 return "none", reason + " (switched a moment ago, sparing the relay)"
+            if st.commanded == "off" and in_grace:  # chargers behind a cloud need a minute or two: do not pile up stops
+                await self._renew_pause(now)
+                return "none", reason + " (waiting for the charger to react)"
             if ignored_pause and _since(st.pause_renewed_at, now) < timedelta(minutes=5):
                 return "none", reason + " (the charger ignores the pause)"
             await self._pause(now)

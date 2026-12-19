@@ -74,6 +74,12 @@ def test_unmapped_state_is_unknown_not_guessed(ha, raw):
     assert s.status == Status.UNKNOWN and "status_map" in s.detail
 
 
+def test_words_of_real_chargers(ha):
+    url, states, _ = ha
+    states["sensor.s"] = "SuspendedCHARGER"  # Zaptec Pro, 19 Dec 2026
+    assert asyncio.run(make(url).state()).status == Status.SUSPENDED_BY_CHARGER
+
+
 def test_custom_status_map(ha):
     url, states, _ = ha
     states["sensor.s"] = "Laddar"

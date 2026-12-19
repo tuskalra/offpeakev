@@ -27,7 +27,15 @@ DEFAULT_STATUS_MAP: dict[str, list[str]] = {
     "ready": ["ready", "connected", "awaiting_start", "preparing"],
     "charging": ["charging"],
     "suspended_by_car": ["suspended_by_ev", "suspendedev", "completed", "complete", "full", "finished", "ev_paused"],
-    "suspended_by_charger": ["suspended_by_evse", "suspendedevse", "paused", "waiting", "scheduled", "suspended"],
+    "suspended_by_charger": [
+        "suspended_by_evse",
+        "suspendedevse",
+        "suspendedcharger",
+        "paused",
+        "waiting",
+        "scheduled",
+        "suspended",
+    ],
     "fault": ["fault", "faulted", "error"],
 }
 

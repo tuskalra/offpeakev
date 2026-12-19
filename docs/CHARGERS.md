@@ -90,7 +90,7 @@ An energy meter makes the count exact. One that updates rarely is fine, but then
 be bought too much.
 
 ## OCPP 1.6J
-**Experimental.** For chargers whose settings let you enter your own OCPP server. Many chargers tied to a maker's or operator's cloud do
+**New. Tested with a simulated charger. Looking for the first person to confirm it on a real one.** For chargers whose settings let you enter your own OCPP server. Many chargers tied to a maker's or operator's cloud do
 not, and changing the server disconnects you from that cloud.
 
 ```bash

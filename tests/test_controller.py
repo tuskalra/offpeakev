@@ -224,6 +224,23 @@ def test_charger_that_ignores_pause_is_reported(tmp_path):
     assert "PAUSE_NO_EFFECT" in rig.seen
 
 
+def test_slow_charger_gets_one_stop_not_one_every_minute(tmp_path):
+    """Seen on a real charger behind a cloud (Zaptec, 19 Dec 2026): it needed minutes, and every minute brought another stop."""
+    rig, sent = Rig(tmp_path), []
+    really_stop = rig.sim.stop
+
+    async def slow():
+        sent.append(rig.clock.now())
+
+    rig.sim.stop = slow
+    rig.run(2 / 60)
+    assert len(sent) == 1
+    asyncio.run(really_stop())  # now it reacts
+    rig.run(1)
+    assert len(sent) == 1
+    assert not rig.seen
+
+
 def test_restart_in_the_middle_keeps_the_count(tmp_path):
     rig = Rig(tmp_path)
     rig.run(7.5)  # 01:30, part delivered
