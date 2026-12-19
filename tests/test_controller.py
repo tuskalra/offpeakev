@@ -17,9 +17,8 @@ from offpeakev.state import StateStore
 
 from .conftest import at, hourly
 
-LOOP = (
-    asyncio.Runner()
-)  # one event loop for all rounds: a new one for every simulated minute is slow, most of all on Windows
+# one event loop for all rounds: a new one for every simulated minute is slow, most of all on Windows
+LOOP = asyncio.Runner()
 atexit.register(LOOP.close)
 
 
