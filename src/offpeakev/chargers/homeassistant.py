@@ -9,6 +9,7 @@ runs out and an automation inside Home Assistant switches charging back on (docs
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import urllib.parse
@@ -70,8 +71,7 @@ class HomeAssistantCharger:
         self.token_env = token_env
         self.status_entity, self.control_entity, self.control = status_entity, control_entity, control
         self.current_on, self.current_off = current_on, current_off
-        self.power_entity, self.power_unit = power_entity, power_unit
-        self.energy_entity, self.energy_unit = energy_entity, energy_unit
+        self.power_entity, self.energy_entity = power_entity, energy_entity
         smap = {k: [v.lower() for v in vs] for k, vs in (status_map or DEFAULT_STATUS_MAP).items()}
         self._lookup: dict[str, Status] = {}
         for key, vals in smap.items():
@@ -88,6 +88,11 @@ class HomeAssistantCharger:
             )
         if watchdog_timer and not watchdog_timer.startswith("timer."):
             raise ValueError('watchdog_timer must be a Home Assistant timer, e.g. "timer.offpeakev"')
+        self._kilo = {}
+        for name, unit, small in (("power_unit", power_unit, "w"), ("energy_unit", energy_unit, "wh")):
+            if unit.lower() not in (small, "k" + small):
+                raise ValueError(f"{name} must be {small.upper()} or k{small.upper()}, got {unit!r}".replace("H", "h"))
+            self._kilo[name] = 1000 if unit.lower() == small else 1
         if not 10 <= watchdog_minutes <= 240:
             raise ValueError("watchdog_minutes must be between 10 and 240")
         self.watchdog_timer = watchdog_timer
@@ -140,11 +145,11 @@ class HomeAssistantCharger:
         if self.power_entity:
             v = self._num(await self._entity(self.power_entity))
             if v is not None:
-                power = v / 1000 if self.power_unit.lower() == "w" else v
+                power = v / self._kilo["power_unit"]
         if self.energy_entity:
             v = self._num(await self._entity(self.energy_entity))
             if v is not None:
-                session = v / 1000 if self.energy_unit.lower() == "wh" else v
+                session = v / self._kilo["energy_unit"]
         detail = f"status entity says {raw!r}" + ("" if status != Status.UNKNOWN else " (not in status_map)")
         return ChargerState(status, self.clock.now(), power, session, detail)
 
@@ -169,7 +174,12 @@ class HomeAssistantCharger:
         await self._call(
             "timer", "start", {"entity_id": self.watchdog_timer, "duration": f"{minutes // 60:02}:{minutes % 60:02}:00"}
         )
-        self._renewed = self.clock.now()
+        for wait in (0.5, 1.5, 0):  # an accepted call is only a promise: see that the timer really runs
+            if await self._entity(self.watchdog_timer) == "active":
+                self._renewed = self.clock.now()
+                return
+            await asyncio.sleep(wait)
+        raise ChargerError(f"Home Assistant accepted the start of {self.watchdog_timer}, but it is not running")
 
     async def keep_paused(self) -> None:
         """Called every round while we want the car paused: restart the timer well before it runs out."""
@@ -177,7 +187,11 @@ class HomeAssistantCharger:
             await self._renew()
 
     async def start(self) -> None:
+        """The timer keeps running: if the charger ignores this, the automation tries again when it runs out."""
         await self._allow()
+
+    async def settled(self) -> None:
+        """Seen charging again: the timer is not needed any more."""
         if self.pause_lapse and self._renewed is not None:
             self._renewed = None
             try:

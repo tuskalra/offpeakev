@@ -37,7 +37,7 @@ energy meter), uses the lower of the two, and replans every minute with what has
 | `energy_kwh` | `10` | Most energy to add by then. The car stops by itself when full, so round up |
 | `must_reach` | `false` | `true`: goes above `price_cap` if it must, and a miss is a critical warning |
 | `target_percent` | off | Charge to this battery %. Needs `[car]`. If the sensor drops out, its last value counts; if there is none, `energy_kwh` is used, with a warning |
-| `trip_window_hours` | `36` | Trips are bought within this many hours before they start |
+| `trip_window_hours` | `36` | Trips are bought within this many hours before they start. Does not change the daily goal |
 
 ## [[trip]] and [calendar]
 ```toml
@@ -60,9 +60,10 @@ works too. Try it without any setup: `offpeakev demo --trip`.
 | I move, change or delete the event | The plan follows at the next refresh, `refresh_minutes` (30) |
 | The event repeats | **Not supported yet.** It is skipped and you get a warning. Add the single dates as separate events |
 | The text is mistyped, e.g. `offpeakev: 40` | Skipped, with a warning |
-| The calendar cannot be read, or is suddenly a sign-in page | Trips already known are kept, with a warning |
+| The calendar cannot be read, or is suddenly a sign-in page | Trips already known are kept, also after a restart, with a warning |
 | The trip needs more than there is time for | A warning at once, and it charges as much as it can |
-| I charged, drove, and plugged in again before the trip | The count starts again, because that energy is gone |
+| I charged, drove, and plugged in again before the trip | The count starts again, because that energy is gone. Unplugged for three minutes counts as driven |
+| It is already less than `buffer_minutes` before I leave | It charges until the event starts |
 
 The calendar is only read, never written.
 
@@ -80,8 +81,8 @@ If a trip and the daily goal overlap, the same energy counts for both, so the bi
 | `stall_minutes`, `stall_kw` | `15`, `0.3` | "Charging" below this power for this long means the same. Without a power sensor: ten times as long without the energy meter moving |
 | `respect_manual`, `manual_max_hours` | `true`, `6` | A charge someone else starts is left alone until it stops, at most this long. After that offpeakev is in charge again. `168` is a week |
 | `power_derate` | `0.9` | Plan with this share of the power, as a margin |
-| `bridge_gap_minutes` | `15` | Charge through gaps up to this length to spare the charger's relay |
-| `min_switch_minutes` | `10` | At least this long between switching on and off, for the same reason |
+| `bridge_gap_minutes` | `15` | Charge through gaps up to this length to spare the charger's relay, but never through an hour above `price_cap` |
+| `min_switch_minutes` | `10` | At least this long between switching on and off, for the same reason. Not when the goal is reached, the price goes above `price_cap`, a deadline would be missed, or you use `boost` or `hold` |
 | `tick_seconds` | `60` | How often to look |
 | `command_grace_seconds` | `180` | Time the charger gets to react |
 | `unreachable_warn_after` | `3` | Failed reads or commands in a row before a warning |
@@ -101,7 +102,7 @@ entity = "sensor.my_car_battery"
 
 ## [notify], optional
 `ntfy_url = "https://ntfy.sh/a-long-random-topic"`. On the public server anyone who knows the topic can read it.
-`token_env` names the variable with an access token. The same warning is sent at most once per `cooldown_minutes` (360). `offpeakev check --notify` sends a test message.
+`token_env` names the variable with an access token. Your own server without https needs `allow_http = true`. The same warning is sent at most once per `cooldown_minutes` (360). `offpeakev check --notify` sends a test message.
 
 Without this, warnings are only in the log and in `status.json`, where nobody looks at three in the morning.
 

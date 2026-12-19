@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -24,6 +24,16 @@ class Trip:
     percent: float | None
     label: str
     all_day: bool = False
+
+    def dump(self) -> dict:
+        return {**asdict(self), "start": self.start.isoformat()}
+
+    @classmethod
+    def load(cls, d: dict) -> Trip:
+        trip = cls(**{**d, "start": datetime.fromisoformat(d["start"])})
+        if trip.start.tzinfo is None or not isinstance(trip.energy_kwh or trip.percent, (int, float)):
+            raise ValueError("not a usable trip")
+        return trip
 
 
 def unfold(text: str) -> list[str]:
@@ -46,7 +56,7 @@ def _props(lines: list[str]):
             continue
         head, _, value = ln.partition(":")
         name, *params = head.split(";")
-        yield name.upper(), dict(p.split("=", 1) for p in params if "=" in p), value
+        yield name.upper(), {k.upper(): v for k, _, v in (p.partition("=") for p in params)}, value
 
 
 def _parse_dt(
@@ -86,15 +96,23 @@ def parse_ics(text: str, cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], li
     kwh_re = re.compile(TAG_KWH.pattern.replace("{tag}", re.escape(cfg.tag)), re.I)
     pct_re = re.compile(TAG_PCT.pattern.replace("{tag}", re.escape(cfg.tag)), re.I)
     block: list[str] | None = None
+    alarm = False  # a reminder inside an event has a text of its own
     for ln in lines:
         u = ln.strip().upper()
         if u == "BEGIN:VEVENT":
-            block = []
+            block, alarm = [], False
         elif u == "END:VEVENT" and block is not None:
             _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns)
             block = None
-        elif block is not None:
+        elif u in ("BEGIN:VALARM", "END:VALARM"):
+            alarm = u.startswith("BEGIN")
+        elif block is not None and not alarm:
             block.append(ln)
+    seen: set[str] = set()
+    for i, t in enumerate(trips):  # some calendars give two events the same UID
+        if t.id in seen:
+            trips[i] = t = replace(t, id=f"{t.id}-{t.start.astimezone(UTC):%Y%m%dT%H%M}")
+        seen.add(t.id)
     return trips, warns
 
 
@@ -115,13 +133,16 @@ def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns):
                     "CALENDAR_TAG_UNREADABLE",
                     f"'{label}': no amount understood, so no charging is planned for it. Write it like {cfg.tag}: 40 kWh",
                     "warning",
+                    label,
                 )
             )
         return
     amount = float((m_kwh or m_pct).group(1).replace(",", "."))
     if not 0 < amount <= (1000 if m_kwh else 100):
         warns.append(
-            Warn("CALENDAR_TAG_UNREADABLE", f"'{label}': {amount:g} is not a possible amount, skipped", "warning")
+            Warn(
+                "CALENDAR_TAG_UNREADABLE", f"'{label}': {amount:g} is not a possible amount, skipped", "warning", label
+            )
         )
         return
     if any(nm in ("RRULE", "RDATE") for nm, _, _ in props):
@@ -131,6 +152,7 @@ def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns):
                 f"'{label}': recurring events are not supported yet, so no charging is planned for it. "
                 "Add the individual dates as separate events.",
                 "warning",
+                label,
             )
         )
         return
@@ -138,11 +160,17 @@ def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns):
     start = _parse_dt(value.strip(), params, tz, all_day, warns, label)
     if start is None:
         warns.append(
-            Warn("CALENDAR_EVENT_UNREADABLE", f"'{label}': cannot read the start time {value!r}, skipped", "warning")
+            Warn(
+                "CALENDAR_EVENT_UNREADABLE",
+                f"'{label}': cannot read the start time {value!r}, skipped",
+                "warning",
+                label,
+            )
         )
         return
-    uid = get("UID")[1] or label
-    tid = "cal-" + hashlib.sha1(f"{uid}|{start.isoformat()}".encode()).hexdigest()[:12]
+    # the same event keeps its id when it is moved, so what was charged for it still counts
+    uid = get("UID")[1] or f"{label}|{start.isoformat()}"
+    tid = "cal-" + hashlib.sha1(f"{uid}|{get('RECURRENCE-ID')[1]}".encode()).hexdigest()[:12]
     trips.append(
         Trip(tid, start, amount if m_kwh else None, None if m_kwh else amount, label, all_day=len(value.strip()) == 8)
     )

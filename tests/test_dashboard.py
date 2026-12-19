@@ -14,7 +14,7 @@ import pytest
 from offpeakev import cli, dashboard
 from offpeakev.config import ConfigError, DashboardCfg, from_dict
 from offpeakev.dashboard import Dashboard, History, live_document, naive_cost, page
-from offpeakev.demo import run_demo
+from offpeakev.demo import compared, run_demo
 from offpeakev.model import Status
 
 from .conftest import TZ, hourly
@@ -331,3 +331,17 @@ def test_settings_are_checked():
     for bad in ({"port": 99999}, {"allowed_names": "pi.home"}, {"allowed_names": [1]}, {"hots": "x"}):
         with pytest.raises(ConfigError):
             from_dict({"dashboard": bad})
+
+
+def test_comparison_survives_free_and_negative_prices():
+    for paid, base, want in (
+        (17, 33.15, "49% less"),
+        (2, 0, "2.00 more"),
+        (0, 0, "about the same"),
+        (-3, -1, "2.00 less"),
+        (-3, 2, "5.00 less"),
+        (12, 10, "2.00 more"),
+        (1, -4, "5.00 more"),
+    ):
+        assert want in compared(paid, base)
+    assert compared(1, None) == "."

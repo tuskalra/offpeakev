@@ -53,6 +53,11 @@ class _Session(ChargePoint):
         super().__init__(owner.charge_point_id, ws, response_timeout=owner.timeout)
         self.owner = owner
 
+    @property
+    def current(self) -> bool:
+        """A charger can reconnect while its old connection lingers: only the newest one tells us how it is."""
+        return self.owner._session is self
+
     @on("BootNotification")
     def on_boot(self, **_):
         return call_result.BootNotification(current_time=_z(self.owner.clock.now()), interval=60, status="Accepted")
@@ -67,7 +72,8 @@ class _Session(ChargePoint):
 
     @on("StatusNotification")
     def on_status(self, connector_id, status, error_code="", **_):
-        self.owner.seen_status(connector_id, str(getattr(status, "value", status)), str(error_code))
+        if self.current:
+            self.owner.seen_status(connector_id, str(getattr(status, "value", status)), str(error_code))
         return call_result.StatusNotification()
 
     @on("StartTransaction")
@@ -80,12 +86,14 @@ class _Session(ChargePoint):
 
     @on("StopTransaction")
     def on_stop(self, meter_stop, transaction_id, **_):
-        self.owner.end_transaction(transaction_id, meter_stop)
+        if self.current:
+            self.owner.end_transaction(transaction_id, meter_stop)
         return call_result.StopTransaction()
 
     @on("MeterValues")
     def on_meter(self, connector_id, meter_value, transaction_id=None, **_):
-        self.owner.seen_meter(connector_id, meter_value, transaction_id)
+        if self.current:
+            self.owner.seen_meter(connector_id, meter_value, transaction_id)
         return call_result.MeterValues()
 
     @on("DataTransfer")
@@ -131,6 +139,7 @@ class OcppCharger:
         self._power: float | None = None
         self._register: float | None = None  # kWh, the charger's absolute meter
         self._register_start: float | None = None
+        self._metered = False  # a real reading has arrived, not only the number a transaction began with
         self._tx: int | None = None
         self._next_tx = int(clock.now().timestamp()) % 1_000_000_000
         self._paused = False
@@ -177,12 +186,13 @@ class OcppCharger:
         if ws.subprotocol != "ocpp1.6":
             await ws.close(1002, "ocpp1.6 required")
             return
-        session = _Session(self, ws)
+        session, old = _Session(self, ws), self._session
         self._session = session  # the newest connection wins (chargers reconnect without saying goodbye)
         self._status = None
         self._renewed = None  # renew our pause on the new connection
         log.info("charger connected")
         ask = asyncio.create_task(self._ask_status(session))
+        bye = asyncio.create_task(old._connection.close()) if old else None
         try:
             await session.start()
         except ConnectionClosed:
@@ -191,6 +201,8 @@ class OcppCharger:
             log.exception("OCPP session ended with an error")
         finally:
             ask.cancel()
+            if bye:
+                bye.cancel()
             if self._session is session:
                 self._session, self._status = None, None
             log.info("charger disconnected")
@@ -222,11 +234,13 @@ class OcppCharger:
         self._next_tx += 1
         if connector == self.connector:
             self._tx, self._register_start, self._register = self._next_tx, meter_start / 1000, meter_start / 1000
+            self._metered = False
         return self._next_tx
 
     def end_transaction(self, tx: int, meter_stop: int) -> None:
         if tx == self._tx:
             self._register, self._tx, self._power = meter_stop / 1000, None, None
+            self._metered = True
 
     def seen_meter(self, connector: int, meter_value: list, tx: int | None) -> None:
         if connector != self.connector:
@@ -249,7 +263,7 @@ class OcppCharger:
                     sv.get("phase"),
                 )
                 if kind == "Energy.Active.Import.Register" and not phase:
-                    self._register = val if unit == "kWh" else val / 1000
+                    self._register, self._metered = val if unit == "kWh" else val / 1000, True
                     if self._register_start is None:
                         self._register_start = self._register
                 elif kind == "Power.Active.Import":
@@ -271,7 +285,7 @@ class OcppCharger:
         if status == Status.SUSPENDED_BY_CAR and self._paused:
             status = Status.SUSPENDED_BY_CHARGER  # some chargers say SuspendedEV when WE set the limit to 0
         kwh = None
-        if self._register is not None and self._register_start is not None:
+        if self._metered and self._register is not None and self._register_start is not None:
             kwh = max(0.0, self._register - self._register_start)
         return ChargerState(
             status, self.clock.now(), self._power, kwh, " ".join(x for x in (self._status, self._error) if x)
@@ -296,9 +310,13 @@ class OcppCharger:
         self._paused = False
 
     async def start(self) -> None:
+        before = self._status
         await self.release()
         if self._tx is None:
-            await self._call(call.RemoteStartTransaction(id_tag=self.id_tag, connector_id=self.connector))
+            # A session from before our own restart has no number we know. The charger may then refuse a second one.
+            running = before in ("Charging", "SuspendedEVSE", "SuspendedEV")
+            ok = ("Accepted", "Rejected") if running else ("Accepted",)
+            await self._call(call.RemoteStartTransaction(id_tag=self.id_tag, connector_id=self.connector), ok=ok)
 
     async def stop(self) -> None:
         now = self.clock.now()

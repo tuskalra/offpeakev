@@ -141,3 +141,9 @@ def test_all_day_event_is_ready_at_the_configured_time():
     assert cal.deadline_for(t, CalendarCfg()) == at(2026, 12, 24, 7)
     (t,), _ = parse("SUMMARY:offpeakev: 9 kWh", "DTSTART:20261224T070000")
     assert cal.deadline_for(t, CalendarCfg()) == at(2026, 12, 24, 6, 30)
+
+
+def test_a_reminder_is_not_the_event():
+    reminder = ("BEGIN:VALARM", "DESCRIPTION:offpeakev: 99 kWh", "SUMMARY:Reminder", "END:VALARM")
+    trips, _ = parse(*reminder, "SUMMARY:Cabin", "DESCRIPTION:offpeakev: 28 kWh", "DTSTART:20261220T063000Z")
+    assert [(t.label, t.energy_kwh) for t in trips] == [("Cabin", 28)]

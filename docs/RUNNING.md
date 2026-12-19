@@ -49,9 +49,9 @@ journalctl --user -u offpeakev -f
 | | The charger |
 |---|---|
 | You stop it normally | gets its pause taken back at once |
-| It crashes, is killed, or the computer loses power | resumes by itself when the pause runs out, 30 minutes at most. OCPP: the pause has an end time. Home Assistant: the [watchdog timer](CHARGERS.md#2-the-watchdog) |
+| It crashes, is killed, or the computer loses power | resumes by itself when the pause runs out: after 30 minutes, or what you set with `watchdog_minutes` or `failsafe_minutes`. OCPP: the pause has an end time. Home Assistant: the [watchdog timer](CHARGERS.md#2-the-watchdog) |
 | It cannot read the charger, or does not understand its state | the same: the pause is not renewed and runs out |
-| It starts again | it reads what it saved, checks the charger, and continues: energy already delivered still counts |
+| It starts again | it reads what it saved, checks the charger, and continues: energy already delivered still counts. After more than ten minutes it cannot know whether the car was driven. Then only what the charger's session meter shows counts, and without one it starts from zero: rather too much than too little |
 
 So the worst case is charging at a bad price, not an empty car. Test it once yourself: wait until the charger is
 paused, pull the plug of the computer, and see that charging resumes.
@@ -59,7 +59,7 @@ paused, pull the plug of the computer, and see that charging resumes.
 ## Know that it stopped
 A program cannot tell you that it has died, so something else must. `offpeakev-watch.timer` above runs
 `offpeakev status --check --notify` every 30 minutes, which messages your phone if the last update is more than five
-minutes old. If the whole computer may die, let another machine do the watching: the watchdog in Home Assistant can
+minutes old, or if there is none at all. If the whole computer may die, let another machine do the watching: the watchdog in Home Assistant can
 send you a message too, add a notify action to it.
 
 `status --check` exits with 2 when stale and 1 when there is a critical warning, for any other monitor.

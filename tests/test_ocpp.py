@@ -80,7 +80,7 @@ class Box(ChargePoint):
     @on("RemoteStartTransaction")
     def _remote(self, id_tag, **_):
         self.got.append(f"remote:{id_tag}")
-        return call_result.RemoteStartTransaction(status="Accepted")
+        return call_result.RemoteStartTransaction(status="Rejected" if self.tx else "Accepted")
 
     @on("TriggerMessage")
     def _trigger(self, requested_message, **_):
@@ -177,6 +177,20 @@ def test_asks_for_status_after_our_restart_and_keeps_the_transaction():
             assert (await k.srv.state()).status == Status.CHARGING
             await k.srv.start()
             assert not any(g.startswith("remote") for g in k.box.got)
+
+    asyncio.run(go())
+
+
+def test_resumes_a_session_it_paused_before_its_own_restart():
+    async def go():
+        async with Link(FakeClock(at(2026, 12, 19, 18)), box_status="SuspendedEVSE", tx=77) as k:
+            k.box.profile = {"limit": 0}
+            await until(lambda: k.srv._status is not None)
+            await k.srv.start()  # the box refuses a second session, and that is fine
+            assert k.box.profile is None and k.box.got[-1].startswith("remote")
+            await k.box.say("Preparing")
+            with pytest.raises(ChargerError, match="Rejected"):
+                await k.srv.start()
 
     asyncio.run(go())
 

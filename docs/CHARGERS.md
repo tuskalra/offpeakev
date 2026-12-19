@@ -35,7 +35,7 @@ token_env = "HA_TOKEN"
 status_entity = "sensor.my_charger_status"
 control_entity = "switch.my_charger_charging"
 power_entity = "sensor.my_charger_power"      # optional; power_unit = "W" (default) or "kW"
-energy_entity = "sensor.my_charger_energy"    # optional; session or lifetime meter; energy_unit = "kWh" or "Wh"
+energy_entity = "sensor.my_charger_energy"    # optional; a session meter is best, a lifetime meter works; energy_unit = "kWh" or "Wh"
 watchdog_timer = "timer.offpeakev"            # see step 2
 ```
 ```bash

@@ -96,6 +96,7 @@ class CarCfg:
 class NotifyCfg:
     ntfy_url: str = ""  # e.g. https://ntfy.sh/your-secret-topic ; empty = log and status.json only
     token_env: str = ""
+    allow_http: bool = False  # only for your own server at home
     cooldown_minutes: int = 360
 
 
@@ -291,6 +292,10 @@ def validate(cfg: Config) -> None:
         raise ConfigError('dashboard.allowed_names must be a list such as ["pi.home"]')
     if cfg.notify.ntfy_url and not cfg.notify.ntfy_url.startswith(("https://", "http://")):
         raise ConfigError("notify.ntfy_url must start with https://")
+    if cfg.notify.ntfy_url.startswith("http://") and not cfg.notify.allow_http:
+        raise ConfigError(
+            "notify.ntfy_url is not encrypted. Use https, or allow_http = true for your own server at home"
+        )
 
 
 def load(path: str | os.PathLike) -> Config:

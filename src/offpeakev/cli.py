@@ -26,6 +26,7 @@ from .controller import Controller, TickResult
 from .dashboard import Dashboard, History, live_document
 from .model import Status, Warn
 from .notify import Notifier
+from .prices.base import adjust, tidy
 from .state import StateStore
 
 log = logging.getLogger("offpeakev")
@@ -125,7 +126,7 @@ async def cmd_check(args) -> int:
     clock = RealClock()
     feed = build_feed(cfg)
     try:
-        slots = await feed.fetch(clock.now())
+        slots = adjust(tidy(await feed.fetch(clock.now())), cfg.prices.multiplier, cfg.prices.add)
         now = clock.now()
         cur = next((s for s in slots if s.start <= now < s.end), None)
         print(
@@ -170,10 +171,12 @@ async def cmd_check(args) -> int:
             problems += 1
     if args.notify and cfg.notify.ntfy_url:
         sent: dict[str, str] = {}
-        await Notifier(cfg.notify).warn(
-            Warn("TEST", "Test message from offpeakev check", "warning"), "t", sent, clock.now()
-        )
-        print("test message sent, look at your phone")
+        test = Warn("TEST", "Test message from offpeakev check", "warning")
+        if await Notifier(cfg.notify).warn(test, "t", sent, clock.now()):
+            print("test message sent, look at your phone")
+        else:
+            print("test message FAILED, see the line above")
+            problems += 1
     if not cfg.notify.ntfy_url:
         print("note: no [notify] ntfy_url, so warnings reach only the log and status.json, not your phone")
     print("ALL OK" if not problems else f"{problems} problem(s)")
@@ -237,26 +240,29 @@ async def cmd_run(args) -> int:
 async def cmd_status(args) -> int:
     cfg = _load(args)
     store = StateStore(cfg.state_path)
+
+    async def stale(msg: str) -> int:
+        print(f"STALE: {msg}", file=sys.stderr)
+        if args.check and args.notify:
+            sent = store.read_alerts()  # remembered between runs, so this does not message you every half hour
+            await Notifier(cfg.notify).warn(Warn("STALE", msg, "critical"), "stale", sent, RealClock().now())
+            store.write_alerts(sent)
+        return 2
+
     try:
         data = json.loads(store.status_path.read_text())
     except (OSError, ValueError):
-        print("no status yet: is `offpeakev run` running?", file=sys.stderr)
-        return 2
+        return await stale("no status yet: is `offpeakev run` running?")
     try:
         age = (datetime.now().astimezone() - datetime.fromisoformat(data["updated"])).total_seconds()
     except (KeyError, TypeError, ValueError):
-        print("status.json is not readable", file=sys.stderr)
-        return 2
+        return await stale("status.json is not readable")
     print(json.dumps(data, indent=2))
     if args.check:
         if age > args.max_age:
-            msg = f"last update {age / 60:.0f} min ago: offpeakev is not running, so nothing is being planned"
-            print(f"STALE: {msg}", file=sys.stderr)
-            if args.notify:
-                sent = store.read_alerts()  # remembered between runs, so this does not message you every half hour
-                await Notifier(cfg.notify).warn(Warn("STALE", msg, "critical"), "stale", sent, RealClock().now())
-                store.write_alerts(sent)
-            return 2
+            return await stale(
+                f"last update {age / 60:.0f} min ago: offpeakev is not running, so nothing is being planned"
+            )
         if any(w["severity"] == "critical" for w in data.get("warnings", [])):
             print("CRITICAL warning present", file=sys.stderr)
             return 1
@@ -361,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     quiet = logging.ERROR if args.cmd in ("demo", "plan") else logging.INFO  # these print everything themselves
     logging.basicConfig(level=logging.DEBUG if args.verbose else quiet, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("websockets").setLevel(logging.INFO)  # its debug lines contain the charger's password
     try:
         r = args.fn(args)
         return asyncio.run(r) if asyncio.iscoroutine(r) else r

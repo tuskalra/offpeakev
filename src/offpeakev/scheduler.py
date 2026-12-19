@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .model import Alloc, Goal, Plan, Slot, Warn
 
@@ -91,9 +91,11 @@ def plan(
             if not allow_expensive and price_cap is not None and p.price > price_cap:
                 continue
             kwh = min(free[i], need)
+            start = p.end - timedelta(hours=free[i] / power_kw)  # after what another goal already took of it
             free[i] -= kwh
             need -= kwh
-            parts.append(Alloc(p.start, p.end, kwh, p.price, goal.id, p.estimated))
+            end = p.end if free[i] <= SLOT_EPS else start + timedelta(hours=kwh / power_kw)
+            parts.append(Alloc(start, end, kwh, p.price, goal.id, p.estimated))
         return max(need, 0.0)
 
     for g, r in live:
@@ -110,6 +112,7 @@ def plan(
                         Warn(
                             "CAP_EXCEEDED_FOR_DEADLINE",
                             f"{g.label or g.id}: {before - left:.1f} kWh bought above the price cap {price_cap:g} to meet the deadline",
+                            goal_id=g.id,
                         )
                     )
             else:
@@ -123,6 +126,7 @@ def plan(
                             "SKIPPED_PRICE_CAP",
                             f"{g.label or g.id}: {skipped:.1f} kWh not scheduled, the hours left before the deadline cost more than the price cap {price_cap:g}",
                             "info",
+                            g.id,
                         )
                     )
                 left -= skipped

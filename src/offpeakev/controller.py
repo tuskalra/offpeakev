@@ -9,6 +9,7 @@ the charger) and is always taken back when the car leaves or the program stops.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,7 @@ from .clock import Clock
 from .config import Config, parse_dt, parse_time
 from .model import ChargerState, Goal, Plan, Slot, Status, Warn
 from .notify import Notifier
-from .prices.base import PriceFeed, adjust, extend, keep_known
+from .prices.base import PriceFeed, adjust, extend, keep_known, tidy
 from .state import GoalRec, State, StateStore
 
 log = logging.getLogger("offpeakev")
@@ -43,8 +44,8 @@ class TickResult:
 
 
 STICKY = timedelta(hours=12)  # how long a missed deadline stays visible in status.json
-GAP = timedelta(minutes=30)  # not seen the charger for this long: the car may have been away meanwhile
-AWAY = timedelta(minutes=10)  # unplugged for this long: the car was probably driven
+GAP = timedelta(minutes=10)  # not seen the charger for this long: the car may have been away meanwhile
+AWAY = timedelta(minutes=3)  # unplugged for this long: it may have been driven, so what was charged is gone
 
 
 def _iso(d: datetime) -> str:
@@ -54,6 +55,13 @@ def _iso(d: datetime) -> str:
 def _since(stamp: str | None, now: datetime) -> timedelta:
     """Time since a stored time stamp; zero if there is none."""
     return now - datetime.fromisoformat(stamp) if stamp else timedelta(0)
+
+
+def charger_id(cfg: Config) -> str:
+    """Which charger the saved numbers belong to."""
+    o = cfg.charger.options
+    which = [o.get(k, "") for k in ("url", "control_entity", "charge_point_id", "connector")]
+    return hashlib.sha1("|".join(map(str, [cfg.charger.type, *which])).encode()).hexdigest()[:12]
 
 
 class Controller:
@@ -76,19 +84,29 @@ class Controller:
         self.prices_fetched: datetime | None = None
         self.prices_ok_at: datetime | None = None
         self.prices_error = ""
-        self.trips: list[cal.Trip] = []
+        # the last calendar that could be read, so that a restart without one does not forget a trip
+        self.trips: list[cal.Trip] = [cal.Trip.load(t) for t in self.state.trips] if cfg.calendar.source else []
         self.cal_fetched: datetime | None = None
         self.cal_error = ""
         self.cal_warns: list[Warn] = []
         self.upcoming: list[Goal] = []  # trips known but not yet inside their buying window
         self.soc_known = False
         self.first_tick = True
-        self.keep_calendar = False  # calendar or battery sensor unreadable: keep the trips we know
+        self.keep: set[str] = set()  # trips whose size is not known this round (no battery %): keep what we knew
+        self.tight = False  # no time left to wait for the relay
+        self.boost = ""  # the running boost, by its end time
         self.startup_warn = (
             [Warn("STATE_RESET", "state file was unreadable and was reset; goals are counted from zero", "warning")]
             if store.recovered_from_corrupt
             else []
         )
+        me, old = charger_id(cfg), self.state
+        if old.charger_id and old.charger_id != me:  # another charger: what the old one delivered is not in this car
+            if old.pause_owed:
+                text = "the settings name another charger now. The old one may still be paused: check it"
+                self.startup_warn.append(Warn("CHARGER_CHANGED", text, "critical"))
+            self.state = State(warn_sent=old.warn_sent, missed=old.missed, sticky=old.sticky, trips=old.trips)
+        self.state.charger_id = me
 
     # ---- inputs -------------------------------------------------------------------------------------------------------
     async def _refresh_prices(self, now: datetime) -> None:
@@ -102,7 +120,7 @@ class Controller:
             return  # do not hammer a service that is down
         self.prices_fetched = now
         try:
-            fresh = await self.feed.fetch(now)
+            fresh = tidy(await self.feed.fetch(now))
             fresh = adjust(fresh, self.cfg.prices.multiplier, self.cfg.prices.add)
             self.slots = keep_known(fresh, self.slots, now)
             self.prices_ok_at, self.prices_error = now, ""
@@ -119,6 +137,7 @@ class Controller:
         try:
             self.trips, self.cal_warns = await cal.load_trips(self.cfg.calendar, self.cfg.tz)
             self.cal_error = ""
+            self.state.trips = [t.dump() for t in self.trips]
         except Exception as e:  # noqa: BLE001
             self.cal_error = str(e) or e.__class__.__name__
             log.warning("calendar fetch failed: %s", self.cal_error)
@@ -136,7 +155,7 @@ class Controller:
         cfg, tz = self.cfg, self.cfg.tz
         out: list[Goal] = []
         soc = known = None
-        self.keep_calendar = bool(self.cal_error)
+        self.keep = set()
         need_soc = (cfg.schedule.enabled and cfg.schedule.target_percent) or any(t.percent for t in self.trips)
         if need_soc:
             soc = await self._soc()
@@ -180,16 +199,19 @@ class Controller:
             out.append(Goal(gid, dl, tr.energy_kwh, tr.label or f"trip {dl.astimezone(tz):%a %d %b %H:%M}", "trip"))
         for tr in self.trips:
             dl = cal.deadline_for(tr, cfg.calendar)
+            if dl <= now:
+                dl = tr.start.astimezone(UTC)  # too late for the buffer, but they have not left yet
             kwh = tr.energy_kwh
             if kwh is None:
                 if soc is None or cfg.car.battery_kwh <= 0:
-                    self.keep_calendar = True
+                    self.keep.add(tr.id)
                     warns.append(
                         Warn(
                             "CALENDAR_PERCENT_NEEDS_CAR",
                             f"'{tr.label}': a % target needs [car] (adapter + battery_kwh) and a readable battery sensor; "
                             "use kWh instead, e.g. offpeakev: 40 kWh",
                             "warning",
+                            tr.id,
                         )
                     )
                     continue
@@ -198,8 +220,10 @@ class Controller:
         self.soc_known = soc is not None
         window = timedelta(hours=cfg.schedule.trip_window_hours)
         out = [g for g in out if g.deadline > now]
-        self.upcoming = sorted((g for g in out if g.deadline - now > window), key=lambda g: g.deadline)
-        return [g for g in out if g.deadline - now <= window]
+        self.upcoming = sorted(
+            (g for g in out if g.source != "schedule" and g.deadline - now > window), key=lambda g: g.deadline
+        )
+        return [g for g in out if g not in self.upcoming]
 
     def _merge_goals(self, now: datetime, sources: list[Goal]) -> list[tuple[Goal, float]]:
         st = self.state
@@ -207,7 +231,7 @@ class Controller:
         for gid in list(st.goals):
             if gid not in by_id:
                 rec = st.goals[gid]
-                if datetime.fromisoformat(rec.deadline) > now and not (rec.source == "calendar" and self.keep_calendar):
+                if datetime.fromisoformat(rec.deadline) > now and gid not in self.keep:
                     del st.goals[gid]  # cancelled by the user: forget silently
         for g in sources:
             rec = st.goals.get(g.id)
@@ -326,6 +350,11 @@ class Controller:
 
         # 5. plan
         power = min(cfg.charger.power_kw, st.observed_kw or cfg.charger.power_kw) * sf.power_derate
+        rest = (
+            timedelta(minutes=sf.min_switch_minutes) - _since(st.switched_at, now) if st.switched_at else timedelta(0)
+        )
+        slack = max(rest, timedelta(0)) + timedelta(seconds=sf.tick_seconds)
+        self.tight = any(r > EPS and g.deadline - now - slack < timedelta(hours=r / power) for g, r in buy)
         if have_prices:
             horizon = max((g.deadline for g, _ in pairs), default=now)
             self.planned_on = extend(self.slots, horizon)
@@ -356,6 +385,7 @@ class Controller:
         # 6. decide
         want_on, reason = self._decide(now, plan, have_prices, total_remaining, pairs)
         ov = self.store.read_override()
+        self.boost = ""
         forced = ""  # "hold" or "boost": the owner's word beats everything below
         if "hold_until" in ov and ov["hold_until"] > now:
             forced = "hold"
@@ -365,7 +395,7 @@ class Controller:
                     Warn("HOLD_ACTIVE", "charging is on hold by your request while goals are still open", "warning")
                 )
         elif "boost_until" in ov and ov["boost_until"] > now:
-            forced = "boost"
+            forced, self.boost = "boost", _iso(ov["boost_until"])
             want_on, reason = True, f"boost until {ov['boost_until'].astimezone(cfg.tz):%a %H:%M}"
 
         # 7. person-visible risks that do not come from the plan
@@ -377,6 +407,7 @@ class Controller:
                             "PLUG_IN_NEEDED",
                             f"{g.label or g.id}: {r:.1f} kWh needed before {g.deadline.astimezone(cfg.tz):%a %H:%M} but no car is plugged in",
                             "warning",
+                            g.id,
                         )
                     )
         if not readable:
@@ -387,6 +418,7 @@ class Controller:
                             "DEADLINE_AT_RISK",
                             f"{g.label or g.id}: charger unavailable and {r:.1f} kWh still needed before {g.deadline.astimezone(cfg.tz):%a %H:%M}",
                             "critical",
+                            g.id,
                         )
                     )
 
@@ -403,8 +435,13 @@ class Controller:
         st.last_tick = _iso(now)
         if readable:
             st.last_readable = _iso(now)
-        for w in warns:
-            await self.notifier.warn(w, w.code + ":" + w.message[:24], st.warn_sent, now)
+        st.sticky = [w for w in st.sticky if datetime.fromisoformat(w["until"]) > now]
+        warns = _dedupe(warns + [Warn(w["code"], w["message"], w["severity"], w.get("goal", "")) for w in st.sticky])
+        for w in warns:  # the numbers in a message change every round, so they are not part of the key
+            once = STICKY if w.code == "DEADLINE_MISSED" else None
+            await self.notifier.warn(w, f"{w.code}:{w.goal_id}:{w.severity}", st.warn_sent, now, once)
+        oldest = now - max(STICKY, timedelta(minutes=cfg.notify.cooldown_minutes))
+        st.warn_sent = {k: v for k, v in st.warn_sent.items() if datetime.fromisoformat(v) > oldest}
         self.store.save(st, routine=True)
         goals_view = [
             {
@@ -417,9 +454,7 @@ class Controller:
             }
             for g, r in pairs
         ]
-        st.sticky = [w for w in st.sticky if datetime.fromisoformat(w["until"]) > now]
-        warns += [Warn(w["code"], w["message"], w["severity"]) for w in st.sticky]
-        res = TickResult(now, action, reason, want_on, cs, plan, goals_view, _dedupe(warns), have_prices)
+        res = TickResult(now, action, reason, want_on, cs, plan, goals_view, warns, have_prices)
         self.store.write_status(self.status_dict(res))
         return res
 
@@ -429,11 +464,12 @@ class Controller:
         dt_h = min(_since(st.last_tick, now).total_seconds() / 3600, 0.25)
         gap = _since(st.last_readable, now)
         charging = cs.status == Status.CHARGING
+        flowed, st.was_charging = st.plugged and st.was_charging, charging
         if cs.status == Status.UNPLUGGED:
             st.plugged, st.full, st.owned, st.commanded = False, False, True, None
             st.was_full = st.not_woken = st.wake_tried = False
             st.manual_since = st.suspended_since = st.progress_at = st.ready_since = st.rate_at = None
-            st.last_session_kwh = st.meter_changed_at = st.start_total_kwh = None
+            st.last_session_kwh = st.meter_changed_at = st.start_total_kwh = st.plugged_at = None
             st.estimated_kwh = 0.0
             st.unplugged_since = st.unplugged_since or _iso(now)
             return
@@ -442,9 +478,12 @@ class Controller:
                 for rec in st.goals.values():  # it was driven: what was charged before that no longer counts
                     rec.baseline = st.total_kwh
             st.plugged, st.owned, st.unplugged_since = True, True, None
-            st.progress_at, st.commanded_at = _iso(now), None
+            st.progress_at, st.commanded_at, st.plugged_at = _iso(now), None, _iso(now)
         elif gap > GAP and st.full:
             st.full = st.not_woken = st.wake_tried = False  # it may have been driven while we could not look
+        if gap > GAP and None not in (cs.session_kwh, st.last_session_kwh) and cs.session_kwh < st.last_session_kwh:
+            st.commanded = st.commanded_at = st.manual_since = None  # plugged in again meanwhile: a new session
+            st.owned = True
         if gap > timedelta(minutes=5):
             st.progress_at = _iso(now)  # no news during an outage says nothing about the car
 
@@ -457,7 +496,12 @@ class Controller:
                 delta = cs.session_kwh - prev if prev is not None and cs.session_kwh >= prev else cs.session_kwh
                 # Sanity: more energy than the charger can physically deliver since the counter last moved is not
                 # energy. It is a lifetime meter seen for the first time, or a wrong unit.
-                elapsed = _since(st.meter_changed_at or st.last_tick, now).total_seconds() / 3600
+                since = _since(st.meter_changed_at or st.last_tick, now)
+                if prev is None:
+                    since = max(since, _since(st.plugged_at, now))
+                elapsed = since.total_seconds() / 3600
+                if prev is None:
+                    st.lifetime_meter = False
                 if delta > cfg.charger.power_kw * 1.25 * elapsed + 0.2:
                     if prev is not None:
                         warns.append(
@@ -468,18 +512,25 @@ class Controller:
                                 "warning",
                             )
                         )
+                    else:
+                        st.lifetime_meter = True
                     delta = 0.0
                 else:
                     st.total_kwh -= st.estimated_kwh  # the counter includes what we had to guess
                 st.estimated_kwh = 0.0
                 st.last_session_kwh, st.meter_changed_at = cs.session_kwh, _iso(now)
             st.total_kwh += delta
-        elif charging:
+        elif charging and flowed:
             kw = cs.power_kw if cs.power_kw is not None else cfg.charger.power_kw * cfg.safety.power_derate
             delta = kw * dt_h
             st.total_kwh += delta
-            if st.last_session_kwh is not None:
-                st.estimated_kwh += delta  # a counter exists and will tell the truth when it is back
+            st.estimated_kwh += delta  # if there is a counter, it will tell the truth when it can be read
+        if gap > GAP:
+            # Nobody looked, so the car may have been driven and plugged in again. Since it was last plugged in, it
+            # cannot have received more than the session counter shows. Without such a counter: count from zero.
+            sure = cs.session_kwh if cs.session_kwh is not None and not st.lifetime_meter else 0.0
+            for rec in st.goals.values():
+                rec.baseline = max(rec.baseline, st.total_kwh - sure)
         if delta >= 0.005:
             st.progress_at = _iso(now)
             st.not_woken = False
@@ -520,7 +571,8 @@ class Controller:
             a = next(a for a in plan.allocations if a.start <= now < a.end)
             return True, f"cheap hour: {a.price:.2f} {self.cfg.prices.currency}/kWh"
         nxt = next((a for a in plan.allocations if a.start > now), None)
-        if nxt and self.state.commanded == "on" and nxt.start - now <= timedelta(minutes=sf.bridge_gap_minutes):
+        bridge = nxt and nxt.start - now <= timedelta(minutes=sf.bridge_gap_minutes) and not self._over_cap(now)
+        if bridge and self.state.commanded == "on":
             return True, f"short pause until {nxt.start.astimezone(self.cfg.tz):%H:%M}: keep charging"
         if nxt:
             return (
@@ -528,6 +580,10 @@ class Controller:
                 f"waiting for a cheaper hour, next at {nxt.start.astimezone(self.cfg.tz):%a %H:%M} ({nxt.price:.2f})",
             )
         return False, "waiting: nothing scheduled"
+
+    def _over_cap(self, now: datetime) -> bool:
+        cap = self.cfg.safety.price_cap
+        return cap is not None and any(s.price > cap for s in self.slots if s.start <= now < s.end)
 
     def _expire_goals(self, now: datetime, pairs, warns: list[Warn]) -> None:
         st = self.state
@@ -537,16 +593,17 @@ class Controller:
                 # an optional goal left unfilled because of the owner's own price cap is their choice, not a fault
                 capped = rec.cap_skipped if rec and not g.hard else 0.0
                 took_all = st.full and not st.not_woken  # the car itself stopped: most likely it is full
-                if r - capped > 0.5 and (g.hard or st.plugged) and g.id not in st.missed and (g.hard or not took_all):
-                    st.missed.append(g.id)
+                key = f"{g.id}@{_iso(g.deadline)}"  # an event that was moved can be missed again
+                if r - capped > 0.5 and (g.hard or st.plugged) and key not in st.missed and (g.hard or not took_all):
+                    st.missed.append(key)
                     w = Warn(
                         "DEADLINE_MISSED",
                         f"{g.label or g.id}: deadline passed with {r:.1f} kWh not delivered"
                         + (" (the car had stopped drawing: full, or its own limit)" if took_all else ""),
-                        "critical" if g.hard and not took_all else "warning",
+                        "critical" if g.hard else "warning",
+                        g.id,
                     )
-                    warns.append(w)
-                    st.sticky.append({**w.as_dict(), "until": _iso(now + STICKY)})
+                    st.sticky.append({**w.as_dict(), "goal": g.id, "until": _iso(now + STICKY)})
                 st.goals.pop(g.id, None)
         st.missed = st.missed[-50:]
 
@@ -583,6 +640,13 @@ class Controller:
             warns.append(Warn("CHARGER_FAULT", f"charger reports a fault ({cs.detail}); no commands sent", "critical"))
             return "none", "charger fault"
         charging = cs.status == Status.CHARGING
+        if self.boost and self.boost != st.boost_tried and st.full and not charging:
+            # "charge now" also means: try again a car that had stopped (its own limit may have been raised)
+            await self.charger.start()
+            st.boost_tried, st.commanded, st.commanded_at, st.switched_at = self.boost, "on", _iso(now), _iso(now)
+            st.full = st.not_woken = st.wake_tried = False
+            st.suspended_since, st.progress_at, st.start_total_kwh = None, _iso(now), st.total_kwh
+            return "start", reason
 
         # a pause that was not renewed in time has lapsed by design: the charger resumed by itself, nobody started it
         lapse = getattr(self.charger, "pause_lapse", None)
@@ -592,7 +656,7 @@ class Controller:
 
         # has the car stopped drawing?
         why = ""
-        if cs.status == Status.SUSPENDED_BY_CAR and not st.pause_owed:
+        if cs.status == Status.SUSPENDED_BY_CAR and not st.held:
             st.suspended_since = st.suspended_since or _iso(now)
             if _since(st.suspended_since, now) >= timedelta(minutes=sf.full_detect_minutes):
                 why = "the car stopped drawing current"
@@ -636,7 +700,7 @@ class Controller:
             if not charging or over or forced == "hold":
                 st.manual_since, st.owned, st.commanded = None, True, None
             else:
-                st.pause_owed = False  # they switched it on: there is no pause of ours left to undo
+                await self._settle()  # they switched it on: there is no pause of ours left to undo
                 until = datetime.fromisoformat(self.state.manual_since) + timedelta(hours=sf.manual_max_hours)
                 warns.append(
                     Warn(
@@ -658,13 +722,12 @@ class Controller:
 
         recently = st.switched_at is not None and _since(st.switched_at, now) < timedelta(minutes=sf.min_switch_minutes)
         paused = cs.status in (Status.READY, Status.SUSPENDED_BY_CHARGER) or (
-            cs.status == Status.SUSPENDED_BY_CAR and st.pause_owed  # some chargers call our own pause this
+            cs.status == Status.SUSPENDED_BY_CAR and st.held  # some chargers call our own pause this
         )
         if want_on and paused:
             if st.commanded == "on":
-                if in_grace:
-                    return "none", reason + " (waiting for the charger to react)"
-                st.start_attempts += 1
+                if not in_grace:
+                    st.start_attempts += 1
                 if st.start_attempts >= 2:
                     warns.append(
                         Warn(
@@ -674,24 +737,31 @@ class Controller:
                             "critical",
                         )
                     )
-            elif recently and not forced:
+                if in_grace:
+                    return "none", reason + " (waiting for the charger to react)"
+            elif recently and not forced and not self.tight:
                 await self._renew_pause(now)
                 return "none", reason + " (switched a moment ago, sparing the relay)"
             await self.charger.start()
             if st.commanded != "on":
                 st.start_total_kwh = st.total_kwh
             st.commanded, st.commanded_at, st.switched_at = "on", _iso(now), _iso(now)
-            st.pause_owed, st.manual_since = False, None
+            st.manual_since = None  # `pause_owed` stays until we see it charge: an accepted start is only a promise
             return "start", reason
         if charging:
             st.start_attempts = 0
         if want_on and charging:
+            if st.commanded == "off":  # our pause was sent and may still be on its way: take it back
+                await self.charger.start()
+                st.commanded, st.commanded_at, st.switched_at = "on", _iso(now), _iso(now)
+                return "start", reason
             if st.commanded != "on":
                 st.commanded, st.commanded_at = "on", _iso(now)
-            st.pause_owed = False
+            if st.pause_confirmed or not in_grace:
+                await self._settle()
             return "none", reason
         if not want_on and charging and st.owned:
-            if recently and not forced and st.commanded == "on" and remaining > EPS:
+            if recently and not forced and st.commanded == "on" and remaining > EPS and not self._over_cap(now):
                 return "none", reason + " (switched a moment ago, sparing the relay)"
             if st.commanded == "off" and in_grace:  # chargers behind a cloud need a minute or two: do not pile up stops
                 await self._renew_pause(now)
@@ -716,10 +786,17 @@ class Controller:
 
     async def _renew_pause(self, now: datetime) -> None:
         """Pauses run out by themselves unless renewed. Only called when the charger could be read and has no fault."""
-        if self.state.pause_owed:
+        if self.state.held:
             if hasattr(self.charger, "keep_paused"):
                 await self.charger.keep_paused()
             self.state.pause_renewed_at = _iso(now)
+
+    async def _settle(self) -> None:
+        """It charges: our last pause is over for certain, and the safety net behind it can go."""
+        if self.state.pause_owed:
+            self.state.pause_owed = False
+            if hasattr(self.charger, "settled"):
+                await self.charger.settled()
 
     async def _release_charger(self) -> None:
         await getattr(self.charger, "release", self.charger.start)()
@@ -741,6 +818,7 @@ class Controller:
                         what + "The car took nothing after the pause, also after a second try. If it is not full, "
                         "unplug it and plug it in again",
                         "warning",
+                        g.id,
                     )
                 )
             else:
@@ -750,6 +828,7 @@ class Controller:
                         what
                         + "The car stopped by itself: it is full, or its own charge limit or schedule holds it back",
                         "warning" if g.hard else "info",
+                        g.id,
                     )
                 )
         return out

@@ -114,7 +114,10 @@ class History:
             self.plugged_at = now
         cur = next((s.start for s in self.slots.values() if s.start <= now < s.end), None)
         if status == Status.CHARGING and away <= GAP:
-            self.charged_in[cur] = self.charged_in.get(cur, 0.0) + max(away.total_seconds(), 1) / 3600
+            if away > timedelta(0):
+                self._charged_between(now - away, now)
+            elif not self.charged_in:
+                self.charged_in[cur] = 1 / 3600
         moved = total - before if before is not None else 0.0
         if moved > 0:
             self._credit(moved, self.charged_in if away <= GAP else {None: 1.0}, cur)
@@ -128,6 +131,16 @@ class History:
         if self.path and key != self._saved:  # once per price slot is enough, and kind to SD cards
             self.save(ctl.store)
             self._saved = key
+
+    def _charged_between(self, start: datetime, end: datetime) -> None:
+        rest = (end - start).total_seconds() / 3600
+        for k, s in self.slots.items():
+            h = (min(end, s.end) - max(start, s.start)).total_seconds() / 3600
+            if h > 0:
+                self.charged_in[k] = self.charged_in.get(k, 0.0) + h
+                rest -= h
+        if rest > 1e-6:
+            self.charged_in[None] = self.charged_in.get(None, 0.0) + rest
 
     def save(self, store) -> None:
         store.write_history(

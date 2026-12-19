@@ -1,0 +1,469 @@
+"""What an independent review found after everything else was green. Where a test describes a fault,
+it was seen to fail before the fix."""
+
+import asyncio
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from offpeakev import cli, http
+from offpeakev import config as cfgmod
+from offpeakev.build import build_charger
+from offpeakev.calendar import parse_ics
+from offpeakev.chargers.base import ChargerError
+from offpeakev.chargers.homeassistant import HomeAssistantCharger
+from offpeakev.chargers.simulated import SimulatedCharger
+from offpeakev.clock import FakeClock
+from offpeakev.config import ConfigError
+from offpeakev.dashboard import History
+from offpeakev.model import Goal, Status
+from offpeakev.prices.base import PriceError, tidy
+from offpeakev.scheduler import plan
+
+from .conftest import TZ, at, hourly
+from .test_controller import Rig
+
+FLAT = [1] * 60
+HA = {"url": "http://localhost", "status_entity": "sensor.s", "control_entity": "switch.c", "watchdog_timer": "timer.t"}
+
+
+def trip(kwh=2, ready="2026-12-19T20:00"):
+    return {"schedule": {"enabled": False}, "trip": [{"ready_by": ready, "energy_kwh": kwh}]}
+
+
+def left(result):
+    return [g["remaining_kwh"] for g in result.goals]
+
+
+def until(rig, when):
+    rig.run((when - rig.clock.now()).total_seconds() / 3600)
+    return rig.tick()
+
+
+class PretendHA:
+    """A Home Assistant with a charger, whose calls can be accepted without doing anything."""
+
+    def __init__(self, clock, **options):
+        self.real = SimulatedCharger(clock, max_kw=7, soc=0.2)
+        self.box = HomeAssistantCharger(clock, **HA, energy_entity="sensor.e", **options)
+        self.box._entity, self.box._call = self.entity, self.call
+        self.timer, self.calls, self.ignores = "idle", [], set()
+
+    async def entity(self, name):
+        s = await self.real.state()
+        word = {Status.CHARGING: "charging", Status.UNPLUGGED: "unplugged"}.get(s.status, "paused")
+        return {"sensor.s": word, "sensor.e": str(s.session_kwh), "timer.t": self.timer}[name]
+
+    async def call(self, domain, service, payload):
+        self.calls.append(service)
+        if service in self.ignores:
+            return
+        if domain == "timer":
+            self.timer = "active" if service == "start" else "idle"
+        else:
+            await (self.real.stop() if service == "turn_off" else self.real.start())
+
+
+# ---- energy that is not in this car ------------------------------------------------------------------------------------
+def test_another_charger_starts_from_zero(tmp_path):
+    rig = Rig(tmp_path, prices=FLAT, **trip())
+    rig.run(0.4)
+    assert rig.ctl.state.total_kwh > 1.9
+    ha = PretendHA(rig.clock)
+    rig.cfg.charger.type, rig.cfg.charger.options = "homeassistant", dict(HA)
+    rig.sim = ha.box
+    rig.boot()
+    assert left(rig.tick()) == [2.0]
+    until(rig, at(2026, 12, 19, 20))
+    assert ha.real.total_kwh == pytest.approx(2, abs=0.2)
+
+
+def test_a_pause_left_on_the_old_charger_is_reported(tmp_path):
+    rig = Rig(tmp_path, schedule={"ready_by": "07:00", "energy_kwh": 5})
+    rig.tick()
+    assert rig.ctl.state.pause_owed
+    rig.cfg.charger.options = {"url": "http://other"}
+    rig.boot()
+    assert rig.tick() and "CHARGER_CHANGED" in rig.seen
+
+
+@pytest.mark.parametrize("minutes, seen", [(5, True), (40, False)])
+def test_a_short_drive_or_a_missed_unplug_starts_the_count_again(tmp_path, minutes, seen):
+    rig = Rig(tmp_path, prices=FLAT, **trip())
+    rig.run(0.4)
+    rig.sim.unplug()
+    rig.sim.drive(2)
+    rig.run(minutes / 60) if seen else rig.clock.advance(minutes * 60)
+    rig.sim.plug_in()
+    if not seen:
+        rig.boot()
+    assert left(rig.tick()) == [2.0]
+    until(rig, at(2026, 12, 19, 20))
+    assert rig.sim.session_kwh == pytest.approx(2, abs=0.1)
+
+
+def test_a_moment_without_the_plug_is_not_a_drive(tmp_path):
+    rig = Rig(tmp_path, prices=FLAT, **trip(4))
+    rig.run(0.4)
+    rig.sim.unplug()
+    rig.run(1 / 60)
+    rig.sim.plug_in()
+    assert left(rig.tick())[0] < 2.1
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_no_energy_is_counted_for_the_time_before_the_plug(tmp_path, restart):
+    rig = Rig(tmp_path, prices=FLAT, sim={"plugged": False, "report_session_kwh": False}, **trip(1.5))
+    rig.tick()
+    rig.clock.advance(900)
+    rig.sim.plug_in()
+    if restart:
+        rig.boot()
+    assert left(rig.tick()) == [1.5]
+    until(rig, at(2026, 12, 19, 20))
+    assert rig.sim.total_kwh == pytest.approx(1.5, abs=0.2)
+
+
+def test_a_meter_that_answers_late_is_not_counted_twice(tmp_path):
+    rig = Rig(tmp_path, prices=FLAT, sim={"report_session_kwh": False}, **trip(3.5))
+    rig.run(0.25)
+    rig.sim.report_session_kwh = True
+    rig.tick()
+    assert rig.ctl.state.total_kwh == pytest.approx(rig.sim.total_kwh, abs=0.01)
+
+
+# ---- accepted is not done ----------------------------------------------------------------------------------------------
+def test_an_ignored_resume_keeps_the_watchdog(tmp_path):
+    rig = Rig(tmp_path, schedule={"ready_by": "07:00", "energy_kwh": 5})
+    ha = PretendHA(rig.clock)
+    rig.sim = ha.box
+    rig.boot()
+    rig.run(0.2)
+    ha.ignores = {"turn_on"}
+    rig.store.write_override({"boost_until": rig.clock.now() + timedelta(hours=1)})
+    rig.run(0.1)
+    assert "turn_on" in ha.calls and ha.timer == "active"  # runs out, and Home Assistant tries again by itself
+    assert rig.ctl.state.pause_owed
+    ha.ignores = set()
+    rig.run(0.2)
+    assert ha.timer == "idle" and not rig.ctl.state.pause_owed
+
+
+def test_no_pause_when_the_watchdog_does_not_run(monkeypatch):
+    async def quick(_):
+        pass
+
+    monkeypatch.setattr("offpeakev.chargers.homeassistant.asyncio.sleep", quick)
+    ha = PretendHA(FakeClock(at(2026, 12, 19, 18)))
+    ha.ignores = {"start"}
+    with pytest.raises(ChargerError, match="not running"):
+        asyncio.run(ha.box.stop())
+    assert "turn_off" not in ha.calls
+
+
+def test_a_start_without_effect_stays_visible(tmp_path):
+    rig = Rig(tmp_path, prices=FLAT, sim={"auto_start": False}, **trip())
+
+    async def nothing():
+        pass
+
+    rig.sim.start = nothing
+    rig.run(0.25)
+    for _ in range(10):
+        assert "START_NO_EFFECT" in {w.code for w in rig.tick().warnings}
+        rig.clock.advance(60)
+
+
+# ---- settings ----------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "extra, word",
+    [
+        ({"no_watchdog": "false"}, "true or false"),
+        ({"power_unit": "Watts"}, "power_unit"),
+        ({"energy_unit": "J"}, "energy_unit"),
+        ({"current_on": "16"}, "number"),
+        ({"status_map": {"charging": "laddar"}}, "status_map"),
+        ({"watchdog_minute": 30}, "watchdog_minute"),
+    ],
+)
+def test_charger_settings_are_checked(extra, word):
+    cfg = cfgmod.from_dict({"charger": {"type": "homeassistant", "homeassistant": {**HA, **extra}}})
+    with pytest.raises(ConfigError, match=word):
+        build_charger(cfg, FakeClock(at(2026, 12, 19)))
+
+
+def test_alerts_need_https_unless_allowed():
+    with pytest.raises(ConfigError, match="not encrypted"):
+        cfgmod.from_dict({"notify": {"ntfy_url": "http://example.invalid/t"}})
+    cfgmod.from_dict({"notify": {"ntfy_url": "http://pi.home/t", "allow_http": True}})
+
+
+# ---- trips -------------------------------------------------------------------------------------------------------------
+def calendar(*events):
+    body = "".join(
+        f"BEGIN:VEVENT\nUID:{uid}\nSUMMARY:{uid}\nDESCRIPTION:offpeakev: {what}\nDTSTART:{when}\nEND:VEVENT\n"
+        for uid, what, when in events
+    )
+    return f"BEGIN:VCALENDAR\n{body}END:VCALENDAR\n"
+
+
+def with_calendar(tmp_path, text, **kw):
+    f = tmp_path / "c.ics"
+    f.write_text(text)
+    raw = {"schedule": {"enabled": False}, "calendar": {"source": str(f)}, "prices": FLAT, **kw}
+    return f, Rig(tmp_path / "state", **raw)
+
+
+def test_a_trip_that_starts_within_its_own_buffer_is_still_charged(tmp_path):
+    _, rig = with_calendar(tmp_path, calendar(("Soon", "2 kWh", "20261219T182500")))
+    assert left(rig.tick()) == [2.0]
+    rig.run(24 / 60)
+    assert rig.sim.total_kwh == pytest.approx(2, abs=0.15)
+
+
+def test_the_trip_window_does_not_touch_the_daily_goal(tmp_path):
+    rig = Rig(tmp_path, prices=FLAT, schedule={"ready_by": "07:00", "energy_kwh": 10, "trip_window_hours": 1})
+    assert left(rig.tick()) == [10.0] and rig.ctl.upcoming == []
+
+
+def test_a_restart_without_a_calendar_remembers_the_trips(tmp_path):
+    f, rig = with_calendar(tmp_path, calendar(("Far", "15 kWh", "20261221T190000")))
+    rig.tick()
+    assert len(rig.ctl.upcoming) == 1
+    f.write_text("sign in, please")
+    rig.clock.advance(24 * 3600)
+    rig.boot()
+    assert [g["label"] for g in rig.tick().goals] == ["Far"]
+
+
+def test_a_percentage_without_a_sensor_does_not_keep_deleted_trips(tmp_path):
+    when = "20261219T213000"
+    f, rig = with_calendar(tmp_path, calendar(("Deleted", "4 kWh", when), ("Percent", "80%", when)))
+    assert [g["label"] for g in rig.tick().goals] == ["Deleted"]
+    f.write_text(calendar(("Percent", "80%", when)))
+    rig.clock.advance(1800)
+    assert rig.tick().goals == []
+
+
+def test_a_moved_event_is_not_bought_twice(tmp_path):
+    f, rig = with_calendar(tmp_path, calendar(("Trip", "2 kWh", "20261219T213000")))
+    rig.run(0.5)
+    f.write_text(calendar(("Trip", "2 kWh", "20261219T223000")))
+    rig.run(1)
+    assert rig.sim.total_kwh == pytest.approx(2, abs=0.15)
+
+
+def test_events_that_share_an_id_are_both_kept():
+    text = calendar(("Same", "4 kWh", "20261224T080000"), ("Same", "9 kWh", "20261226T080000"))
+    trips, _ = parse_ics(text, cfgmod.CalendarCfg(), TZ)
+    assert len({t.id for t in trips}) == 2
+
+
+def test_lower_case_time_zones():
+    text = calendar(("X", "9 kWh", "20261224T080000")).replace("DTSTART", "DTSTART;tzid=Europe/Helsinki")
+    trips, _ = parse_ics(text, cfgmod.CalendarCfg(), TZ)
+    assert trips[0].start == datetime(2026, 12, 24, 6, tzinfo=UTC)
+
+
+# ---- time and money ----------------------------------------------------------------------------------------------------
+def test_the_relay_rest_never_costs_a_deadline(tmp_path):
+    prices = hourly(at(2026, 12, 19, 18), [5, 1, 1])
+    sched = {"ready_by": "19:10", "energy_kwh": 1, "must_reach": True}
+    rig = Rig(tmp_path, start=at(2026, 12, 19, 18, 57), schedule=sched)
+    rig.feed.slots = prices
+    until(rig, at(2026, 12, 19, 19, 10))
+    assert rig.sim.total_kwh >= 1 and "DEADLINE_MISSED" not in rig.seen
+
+
+def test_a_short_gap_above_the_price_cap_is_not_bridged(tmp_path):
+    prices = hourly(at(2026, 12, 19, 18), [1, 9, 1, 1], minutes=15)
+    sched = {"ready_by": "19:00", "energy_kwh": 5}
+    rig = Rig(tmp_path, schedule=sched, safety={"price_cap": 2, "power_derate": 1})
+    rig.feed.slots = prices
+    rig.run(0.25)
+    before = rig.sim.total_kwh
+    rig.run(0.25)
+    assert rig.sim.total_kwh - before < 0.2
+
+
+def test_the_same_hour_twice():
+    slots = hourly(at(2026, 12, 19, 18), [5, 1])
+    assert tidy(slots + slots) == slots
+    with pytest.raises(PriceError, match="two different prices"):
+        tidy(slots + hourly(at(2026, 12, 19, 18), [4]))
+
+
+def test_plan_shows_only_the_minutes_it_uses():
+    start = at(2026, 12, 19, 18)
+    goals = [(Goal("a", start + timedelta(hours=1), 1), 1.0), (Goal("b", start + timedelta(hours=2), 3), 3.0)]
+    (window,) = plan(start, hourly(start, [1, 2]), goals, 6).windows()
+    assert window == (start.astimezone(UTC), (start + timedelta(minutes=30)).astimezone(UTC))
+
+
+def test_the_last_minute_of_an_hour_is_paid_at_its_own_price(tmp_path):
+    rig = Rig(tmp_path, prices=[1, 9, 9], **trip(12, "2026-12-19T21:00"))
+    h = History()
+    for _ in range(61):
+        h.update(rig.ctl, rig.tick())
+        rig.clock.advance(60)
+    first, second = sorted(h.kwh.items())[:2] if len(h.kwh) > 1 else (*h.kwh.items(), (None, 0))
+    assert first[1] == pytest.approx(7, abs=0.01) and second[1] < 0.01
+
+
+def test_check_shows_the_price_you_pay(tmp_path, capsys):
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    (tmp_path / "p.json").write_text(json.dumps([{"start": now.isoformat(), "minutes": 120, "price": 1.0}]))
+    c = tmp_path / "c.toml"
+    c.write_text(
+        f'state_dir = "{(tmp_path / "s").as_posix()}"\n[prices]\nprovider = "static"\n'
+        f'file = "{(tmp_path / "p.json").as_posix()}"\nmultiplier = 1.25\nadd = 0.5\n'
+    )
+    assert cli.main(["check", "-c", str(c)]) == 0
+    assert "now 1.750" in capsys.readouterr().out
+
+
+# ---- the car and its people --------------------------------------------------------------------------------------------
+def test_boost_tries_a_car_that_had_stopped(tmp_path):
+    rig = Rig(
+        tmp_path, prices=FLAT, sim={"soc": 0.2, "limit_soc": 0.25}, schedule={"ready_by": "07:00", "energy_kwh": 9}
+    )
+    rig.run(1.5)
+    assert rig.ctl.state.full
+    rig.sim.limit_soc, rig.sim.idle = 0.9, True  # they raised the limit in the car, which waits for the charger
+    rig.store.write_override({"boost_until": rig.clock.now() + timedelta(hours=1)})
+    before = rig.sim.total_kwh
+    rig.run(0.5)
+    assert rig.sim.total_kwh > before + 3
+
+
+def test_a_missed_must_reach_is_critical_even_if_the_car_stopped(tmp_path):
+    sched = {"ready_by": "19:30", "energy_kwh": 9, "must_reach": True}
+    rig = Rig(tmp_path, prices=FLAT, sim={"soc": 0.2, "limit_soc": 0.22}, schedule=sched)
+    until(rig, at(2026, 12, 19, 19, 30))
+    assert rig.seen["DEADLINE_MISSED"].severity == "critical"
+
+
+class Phone:
+    def __init__(self, monkeypatch, fail=0):
+        self.got, self.fail = [], fail
+        monkeypatch.setattr(http, "post_text", self.post)
+
+    async def post(self, url, text, headers, **_):
+        self.got.append((headers["Title"], text))
+        if sum(t == headers["Title"] for t, _ in self.got) <= self.fail:
+            raise http.HttpError("HTTP 503")
+
+
+NTFY = {"notify": {"ntfy_url": "https://example.invalid/t"}}
+
+
+def test_a_missed_deadline_is_sent_until_it_arrives_and_then_only_once(tmp_path, monkeypatch):
+    phone = Phone(monkeypatch, fail=2)
+    rig = Rig(
+        tmp_path,
+        prices=FLAT,
+        sim={"plugged": False},
+        safety={"plug_warn_hours": 0},
+        **NTFY,
+        **trip(2, "2026-12-19T18:30"),
+    )
+    rig.run(9)
+    assert [t for t, _ in phone.got if "MISSED" in t] == ["offpeakev DEADLINE_MISSED"] * 3
+
+
+def test_a_number_that_changes_is_not_a_new_warning(tmp_path, monkeypatch):
+    phone = Phone(monkeypatch)
+    goal = {"ready_by": "2026-12-19T20:00", "energy_kwh": 20, "label": "Trip"}
+    rig = Rig(tmp_path, prices=FLAT, sim={"max_kw": 4}, schedule={"enabled": False}, trip=[goal], **NTFY)
+    rig.run(0.5)
+    assert [t for t, _ in phone.got] == ["offpeakev DEADLINE_AT_RISK"]
+
+
+@pytest.mark.parametrize("text", [None, "{", '{"updated": 5}'])
+def test_the_watcher_calls_when_the_status_is_gone(tmp_path, monkeypatch, text):
+    phone = Phone(monkeypatch)
+    c = tmp_path / "c.toml"
+    c.write_text(f'state_dir = "{tmp_path.as_posix()}"\n[notify]\nntfy_url = "https://example.invalid/t"\n')
+    if text:
+        (tmp_path / "status.json").write_text(text)
+    assert cli.main(["status", "--check", "--notify", "-c", str(c)]) == 2
+    assert len(phone.got) == 1
+
+
+def test_check_tells_when_the_test_message_failed(tmp_path, monkeypatch, capsys):
+    Phone(monkeypatch, fail=9)
+    c = tmp_path / "c.toml"
+    c.write_text(
+        f'state_dir = "{tmp_path.as_posix()}"\n[prices]\nprovider = "static"\nsynthetic = true\n'
+        '[notify]\nntfy_url = "https://example.invalid/t"\n'
+    )
+    assert cli.main(["check", "--notify", "-c", str(c)]) == 1
+    assert "FAILED" in capsys.readouterr().out
+
+
+def test_verbose_never_shows_the_charger_password(monkeypatch):
+    log = logging.getLogger("websockets")
+    monkeypatch.setattr(log, "level", logging.NOTSET)
+    monkeypatch.setattr(logging.getLogger(), "level", logging.DEBUG)
+    log.manager._clear_cache()
+    monkeypatch.setattr(cli, "cmd_run", lambda _: 0)
+    cli.main(["-v", "run"])
+    assert not logging.getLogger("websockets.server").isEnabledFor(logging.DEBUG)
+
+
+# ---- memory ------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("total_kwh", "much"),
+        ("total_kwh", None),
+        ("plugged", "yes"),
+        ("goals", []),
+        ("warn_sent", []),
+        ("trips", [{}]),
+        ("sticky", [{}]),
+    ],
+)
+def test_a_damaged_memory_is_replaced_not_obeyed(tmp_path, name, value):
+    rig = Rig(tmp_path, prices=FLAT, **trip())
+    rig.tick()
+    raw = json.loads(rig.store.path.read_text())
+    rig.store.path.write_text(json.dumps({**raw, name: value}))
+    rig.boot()
+    result = rig.tick()
+    assert result.reason != "internal error" and "STATE_RESET" in rig.seen
+
+
+# ---- OCPP --------------------------------------------------------------------------------------------------------------
+def test_ocpp_without_an_energy_meter_uses_the_power(tmp_path):
+    ocpp = pytest.importorskip("offpeakev.chargers.ocpp")
+    box = ocpp.OcppCharger(FakeClock(at(2026, 12, 19, 18)), "box")
+    box._session = object()
+    box.seen_status(1, "Charging", "NoError")
+    tx = box.begin_transaction(1, 10000)
+    watts = {"value": "7000", "measurand": "Power.Active.Import", "unit": "W"}
+    box.seen_meter(1, [{"sampled_value": [watts]}], tx)
+    s = asyncio.run(box.state())
+    assert (s.power_kw, s.session_kwh) == (7.0, None)
+    box.seen_meter(1, [{"sampled_value": [{"value": "12000"}]}], tx)
+    assert asyncio.run(box.state()).session_kwh == 2.0
+
+
+def test_an_old_ocpp_connection_cannot_change_the_new_one():
+    ocpp = pytest.importorskip("offpeakev.chargers.ocpp")
+
+    class Wire:
+        async def close(self):
+            pass
+
+    box = ocpp.OcppCharger(FakeClock(at(2026, 12, 19, 18)), "box")
+    old, new = ocpp._Session(box, Wire()), ocpp._Session(box, Wire())
+    box._session = new
+    new.on_status(1, "Charging")
+    tx = new.on_start(1, "CARD", 0).transaction_id
+    old.on_status(1, "Available")
+    old.on_stop(5000, tx)
+    old.on_meter(1, [{"sampled_value": [{"value": "9000"}]}], tx)
+    assert (box._status, box._tx, box._register) == ("Charging", tx, 0)

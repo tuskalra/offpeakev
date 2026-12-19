@@ -19,6 +19,18 @@ class PriceFeed(Protocol):
         ...
 
 
+def tidy(slots: list[Slot]) -> list[Slot]:
+    """In order, each period once. Two prices for the same time would make the plan count that time twice."""
+    out: list[Slot] = []
+    for s in sorted(slots):
+        if out and s == out[-1]:
+            continue
+        if out and s.start < out[-1].end:
+            raise PriceError(f"two different prices for {s.start:%Y-%m-%d %H:%M} UTC")
+        out.append(s)
+    return out
+
+
 def adjust(slots: list[Slot], multiplier: float, add: float) -> list[Slot]:
     """price = raw * multiplier + add  (VAT, supplier markup, grid fee per kWh)."""
     if multiplier == 1.0 and add == 0.0:

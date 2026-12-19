@@ -128,9 +128,9 @@ The rule: rather charge at a bad price than leave you with an empty car, and nev
 
 | Situation | What it does |
 |---|---|
-| offpeakev crashes or loses power while the charger is paused | The pause runs out after 30 minutes at most and charging resumes. [How, and how to test it on yours](docs/RUNNING.md#what-happens-when-it-stops) |
+| offpeakev crashes or loses power while the charger is paused | The pause runs out by itself, after 30 minutes unless you change that, and charging resumes. [How, and how to test it on yours](docs/RUNNING.md#what-happens-when-it-stops) |
 | offpeakev is stopped normally | Takes back its pause at once |
-| offpeakev starts again | Continues where it was. Energy already delivered still counts |
+| offpeakev starts again | Continues where it was. Energy already delivered still counts, unless the car may have been driven meanwhile |
 | Charger unreachable, faulty, or in a state it does not know | Sends nothing and warns. A pause already sent runs out |
 | Prices unavailable | Charges now and warns, whatever your price cap. Change with `on_no_prices = "wait"` |
 | Tomorrow's prices not published yet | Uses the same hours a day earlier, marked as estimates, until the real ones arrive. They can be wrong, most of all around weekends |

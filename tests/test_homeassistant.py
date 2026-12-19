@@ -43,6 +43,8 @@ def ha(monkeypatch):
 
         def do_POST(self):
             calls.append((self.path, self.rfile.read(int(self.headers["Content-Length"])).decode(), dict(self.headers)))
+            if states.get("timers work", True) and "/timer/" in self.path:
+                states[json.loads(calls[-1][1])["entity_id"]] = "active" if self.path.endswith("start") else "idle"
             self._send(200, [])
 
     srv = HTTPServer(("127.0.0.1", 0), H)
@@ -152,7 +154,7 @@ def test_notifier_cooldown_and_failure(ha):
 
     url, _, calls = ha
     n, sent, t = (
-        Notifier(NotifyCfg(ntfy_url=url + "/topic", cooldown_minutes=60)),
+        Notifier(NotifyCfg(ntfy_url=url + "/topic", cooldown_minutes=60, allow_http=True)),
         {},
         datetime(2026, 12, 19, tzinfo=UTC),
     )
@@ -161,7 +163,9 @@ def test_notifier_cooldown_and_failure(ha):
     async def go():
         for m in (0, 10, 61):
             await n.warn(w, "k", sent, t + timedelta(minutes=m))
-        await Notifier(NotifyCfg(ntfy_url="http://127.0.0.1:1/x")).warn(w, "z", sent, t)  # must not raise
+        await Notifier(NotifyCfg(ntfy_url="http://127.0.0.1:1/x", allow_http=True)).warn(
+            w, "z", sent, t
+        )  # must not raise
 
     asyncio.run(go())
     assert len(calls) == 2 and "Åre" in calls[0][1]
@@ -191,6 +195,8 @@ def test_timer_starts_before_the_pause_and_is_renewed(ha):
         clock.advance(31 * 60)
         await c.keep_paused()
         await c.start()
+        assert "cancel" not in calls[-1][0]  # an accepted call is not yet a charging car: the safety net stays
+        await c.settled()
 
     asyncio.run(night())
     assert [p.removeprefix("/api/services/") for p, _, _ in calls] == [
@@ -266,6 +272,6 @@ def test_server_that_does_not_speak_http():
     url = f"http://127.0.0.1:{srv.getsockname()[1]}"
     with pytest.raises(http.HttpError):
         asyncio.run(http.get_bytes(url, allow_http=True))
-    n = Notifier(NotifyCfg(ntfy_url=url))
+    n = Notifier(NotifyCfg(ntfy_url=url, allow_http=True))
     asyncio.run(n.warn(Warn("X", "y"), "k", {}, datetime(2026, 12, 19, tzinfo=UTC)))  # must not raise
     srv.close()

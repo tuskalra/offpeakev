@@ -53,6 +53,18 @@ async def run_demo(
     return code
 
 
+def compared(paid: float, base: float | None) -> str:
+    if base is None:
+        return "."
+    text = f"; charging right at plug-in would have cost {base:.2f}"
+    if abs(base - paid) <= max(abs(base) / 100, 0.005):
+        return text + " (about the same)."
+    if paid > base:
+        return text + f" ({paid - base:.2f} more than that)."
+    # a percentage means nothing when a price is zero or negative
+    return text + (f" ({(1 - paid / base) * 100:.0f}% less)." if paid >= 0 else f" ({base - paid:.2f} less).")
+
+
 async def _run(
     folder: Path, live_zone, soc: float, energy: float, trip, plug_in: time, out, frames
 ) -> tuple[int, dict | None]:
@@ -100,7 +112,9 @@ async def _run(
     paid = last_total = 0.0
     hist = History()
     first = True
-    while clock.now() < ready:
+    end = ready - timedelta(seconds=1)  # one last look just before the deadline
+    looked = start
+    while True:
         res = await ctl.tick()
         if res.prices_ok is False and first:
             out(f"No prices: {ctl.prices_error}")
@@ -118,25 +132,24 @@ async def _run(
             if w.severity != "info" and w.code not in warned:
                 warned[w.code] = w.message
                 events.append(f"{stamp()}  WARN  {w.message}")
-        now_slot = next((s for s in slots.values() if s.start <= clock.now() < s.end), None)
+        now_slot = next((s for s in slots.values() if s.start <= looked < s.end), None)  # bought since the last look
         paid += (car.total_kwh - last_total) * (now_slot.price if now_slot else 0.0)
-        last_total = car.total_kwh
+        last_total, looked = car.total_kwh, clock.now()
         if ctl.state.full and not any("  FULL " in e for e in events):
             events.append(f"{stamp()}  FULL  the car stopped drawing current (the charger told us, no car login)")
         hist.update(ctl, res)
-        if clock.now().minute % 5 == 0 or res.action != "none":
+        if clock.now().minute % 5 == 0 or res.action != "none" or clock.now() >= end:
             frames.append(frame(ctl, res, hist))
-        clock.advance(60)
+        if clock.now() >= end:
+            break
+        clock.advance(min(60, (end - clock.now()).total_seconds()))
     for e in events:
         out(e)
     delivered = car.total_kwh
-    base = naive_cost(list(slots.values()), start, delivered, 7.4) or 0.0
+    base = naive_cost(list(slots.values()), start, delivered, 7.4)
     out("")
     out(f"Delivered {delivered:.1f} kWh, battery now {car.soc:.0%}.")
-    out(
-        f"Paid {paid:.2f} {unit}; charging right at plug-in would have cost {base:.2f}"
-        + (" (about the same)." if abs(base - paid) <= base / 100 else f" ({(1 - paid / base) * 100:.0f}% less).")
-    )
+    out(f"Paid {paid:.2f} {unit}" + compared(paid, base))
     out("Energy price only: no grid fee, tax or charging losses.")
     out("Warnings: " + (", ".join(warned) or "none"))
     doc = document(ctl, hist, frames, start, ready, demo="live" if live_zone else "sample")

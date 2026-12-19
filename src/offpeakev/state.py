@@ -4,11 +4,16 @@ goals are counted from zero again, which buys a little extra cheap energy, never
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from types import UnionType
+from typing import get_args, get_origin, get_type_hints
+
+from .calendar import Trip
 
 
 @dataclass
@@ -27,7 +32,12 @@ class GoalRec:
 @dataclass
 class State:
     total_kwh: float = 0.0  # monotonic energy ledger (sum of what the charger delivered)
+    charger_id: str = ""  # which charger these numbers belong to
     last_session_kwh: float | None = None
+    lifetime_meter: bool = False  # the energy counter does not start at zero when a car is plugged in
+    plugged_at: str | None = None
+    was_charging: bool = False  # in the last round
+    boost_tried: str = ""  # end time of the boost for which a car that had stopped was tried again
     last_tick: str | None = None
     plugged: bool = False
     full: bool = False  # car stopped drawing: probably full. Nothing more to buy until it draws again or is unplugged
@@ -60,6 +70,25 @@ class State:
     warn_sent: dict[str, str] = field(default_factory=dict)
     missed: list[str] = field(default_factory=list)
     sticky: list[dict] = field(default_factory=list)  # past misses, shown in status.json for some hours
+    trips: list[dict] = field(default_factory=list)  # the last calendar that could be read
+
+    @property
+    def held(self) -> bool:
+        """We are holding the charger. Not so after our start, even while its effect has not been seen yet."""
+        return self.pause_owed and self.commanded != "on"
+
+
+def _checked(cls, raw: dict):
+    """Build `cls`, refusing a value of the wrong kind: it would break every later round."""
+    hints = get_type_hints(cls)
+    for name, value in raw.items():
+        want = hints[name]
+        kinds = get_args(want) if isinstance(want, UnionType) else (want,)
+        kinds = tuple(get_origin(k) or k for k in kinds)
+        ok = type(value) in kinds or (type(value) is int and float in kinds)
+        if not ok or (type(value) is float and not math.isfinite(value)):
+            raise ValueError(f"unusable value for {name}")
+    return cls(**raw)
 
 
 class StateStore:
@@ -74,8 +103,13 @@ class StateStore:
     def load(self) -> State:
         try:
             raw = json.loads(self.path.read_text())
-            goals = {k: GoalRec(**v) for k, v in raw.pop("goals", {}).items()}
-            st = State(goals=goals, **raw)
+            goals = {k: _checked(GoalRec, v) for k, v in raw.pop("goals", {}).items()}
+            st = _checked(State, raw)
+            st.goals = goals
+            for t in st.trips:
+                Trip.load(t)
+            for w in st.sticky:
+                w["code"], w["message"], w["severity"]
             stamps = [
                 st.last_tick,
                 st.commanded_at,
@@ -93,6 +127,7 @@ class StateStore:
                 st.last_readable,
                 st.meter_changed_at,
                 st.rate_at,
+                st.plugged_at,
                 *(w["until"] for w in st.sticky),
             ]
             for s in stamps:  # a bad time stamp must not break every later round
