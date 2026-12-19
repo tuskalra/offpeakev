@@ -19,6 +19,6 @@ written; ocpp and websockets were reviewed first.
 ## How offpeakev itself behaves
 - Contacts only: the price service you choose, your Home Assistant, your calendar URL, your ntfy URL. No telemetry.
 - Secrets are read from environment variables named in the config, never from the config file, never logged.
-- https only, except hosts you explicitly configure for Home Assistant (local http) or `allow_http`.
+- https only, except hosts you explicitly configure for Home Assistant (local http) or `allow_http`. Over http the token is readable for anyone on that network.
 - Redirects to another origin are refused, so a token cannot be forwarded elsewhere. Responses are size-limited.
 - The OCPP server listens on 127.0.0.1 unless you change it. It speaks plain WebSocket: keep it on your home network.

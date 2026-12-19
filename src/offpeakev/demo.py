@@ -112,7 +112,7 @@ async def _run(
     paid = last_total = 0.0
     hist = History()
     first = True
-    end = ready - timedelta(seconds=1)  # one last look just before the deadline
+    end = ready - timedelta(milliseconds=1)  # one last look just before the deadline
     looked = start
     while True:
         res = await ctl.tick()

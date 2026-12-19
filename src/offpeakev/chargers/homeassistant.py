@@ -109,6 +109,9 @@ class HomeAssistantCharger:
         return {"Authorization": f"Bearer {tok}"}
 
     async def _entity(self, entity: str) -> str:
+        return str((await self._read(entity)).get("state", "unknown"))
+
+    async def _read(self, entity: str) -> dict:
         try:
             data = await http.get_json(
                 f"{self.url}/api/states/{urllib.parse.quote(entity, safe='._')}",
@@ -117,7 +120,7 @@ class HomeAssistantCharger:
             )
         except http.HttpError as e:
             raise ChargerError(f"Home Assistant: cannot read {entity}: {e}") from None
-        return str(data.get("state", "unknown"))
+        return data if isinstance(data, dict) else {}
 
     async def _call(self, domain: str, service: str, payload: dict) -> None:
         try:
@@ -171,15 +174,21 @@ class HomeAssistantCharger:
         if self.pause_lapse is None:
             return
         minutes = int(self.pause_lapse.total_seconds() // 60)
+        before = await self._ends()
         await self._call(
             "timer", "start", {"entity_id": self.watchdog_timer, "duration": f"{minutes // 60:02}:{minutes % 60:02}:00"}
         )
-        for wait in (0.5, 1.5, 0):  # an accepted call is only a promise: see that the timer really runs
-            if await self._entity(self.watchdog_timer) == "active":
+        for wait in (0.5, 1.5, 0):  # an accepted call is only a promise: see that the timer really started again
+            if await self._ends() not in (None, before):
                 self._renewed = self.clock.now()
                 return
             await asyncio.sleep(wait)
-        raise ChargerError(f"Home Assistant accepted the start of {self.watchdog_timer}, but it is not running")
+        raise ChargerError(f"Home Assistant accepted the start of {self.watchdog_timer}, but it did not start")
+
+    async def _ends(self) -> str | None:
+        """When the timer runs out, or None if it is not running."""
+        t = await self._read(self.watchdog_timer)
+        return str((t.get("attributes") or {}).get("finishes_at")) if t.get("state") == "active" else None
 
     async def keep_paused(self) -> None:
         """Called every round while we want the car paused: restart the timer well before it runs out."""
@@ -187,17 +196,9 @@ class HomeAssistantCharger:
             await self._renew()
 
     async def start(self) -> None:
-        """The timer keeps running: if the charger ignores this, the automation tries again when it runs out."""
+        """The timer is never cancelled. If this is ignored, or a slow pause arrives after it, the automation switches
+        the charger on when the timer runs out. If all is well, that changes nothing."""
         await self._allow()
-
-    async def settled(self) -> None:
-        """Seen charging again: the timer is not needed any more."""
-        if self.pause_lapse and self._renewed is not None:
-            self._renewed = None
-            try:
-                await self._call("timer", "cancel", {"entity_id": self.watchdog_timer})
-            except ChargerError as e:  # harmless: the timer would only switch on what is already on
-                log.info("could not cancel the watchdog timer: %s", e)
 
     async def _allow(self) -> None:
         if self.control == "switch":

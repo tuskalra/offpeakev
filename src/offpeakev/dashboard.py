@@ -120,6 +120,8 @@ class History:
                 self.charged_in[cur] = 1 / 3600
         moved = total - before if before is not None else 0.0
         if moved > 0:
+            if not self.charged_in and timedelta(0) < away <= GAP:
+                self._charged_between(now - away, now)
             self._credit(moved, self.charged_in if away <= GAP else {None: 1.0}, cur)
             self.charged_in = {}
         elif moved < 0:

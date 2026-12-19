@@ -62,15 +62,16 @@ works too. Try it without any setup: `offpeakev demo --trip`.
 | The text is mistyped, e.g. `offpeakev: 40` | Skipped, with a warning |
 | The calendar cannot be read, or is suddenly a sign-in page | Trips already known are kept, also after a restart, with a warning |
 | The trip needs more than there is time for | A warning at once, and it charges as much as it can |
-| I charged, drove, and plugged in again before the trip | The count starts again, because that energy is gone. Unplugged for three minutes counts as driven |
-| It is already less than `buffer_minutes` before I leave | It charges until the event starts |
+| I charged, drove, and plugged in again before the trip | The count starts again, because that energy is gone. Any unplugging counts: it may be another car |
+| It is already less than `buffer_minutes` before I leave | It charges until the event starts, and warns that the car was not ready in time |
 
 The calendar is only read, never written.
 
 A private calendar link is a password: anyone who has it can read your calendar. Keep the config file readable only by
 you (`init` creates it that way).
 
-If a trip and the daily goal overlap, the same energy counts for both, so the bigger one decides.
+Energy charged while a trip and the daily goal are both open counts for both. A trip opens `trip_window_hours` before it
+starts; what was charged earlier does not count for it.
 
 ## [safety]
 | Setting | Default | Meaning |
@@ -102,7 +103,7 @@ entity = "sensor.my_car_battery"
 
 ## [notify], optional
 `ntfy_url = "https://ntfy.sh/a-long-random-topic"`. On the public server anyone who knows the topic can read it.
-`token_env` names the variable with an access token. Your own server without https needs `allow_http = true`. The same warning is sent at most once per `cooldown_minutes` (360). `offpeakev check --notify` sends a test message.
+`token_env` names the variable with an access token. Your own server without https needs `allow_http = true`; the messages and the token then travel unencrypted. The same warning is sent at most once per `cooldown_minutes` (360). `offpeakev check --notify` sends a test message.
 
 Without this, warnings are only in the log and in `status.json`, where nobody looks at three in the morning.
 

@@ -42,6 +42,9 @@ STATUS = {
 }
 
 
+FRESH = timedelta(minutes=5)  # a power reading older than this may no longer be true
+
+
 def _z(d: datetime) -> str:
     return d.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -79,8 +82,9 @@ class _Session(ChargePoint):
     @on("StartTransaction")
     def on_start(self, connector_id, id_tag, meter_start, **_):
         st = self.owner.tag_status(id_tag)
+        begin = self.owner.begin_transaction if self.current else self.owner.next_transaction
         return call_result.StartTransaction(
-            transaction_id=self.owner.begin_transaction(connector_id, meter_start) if st == "Accepted" else 0,
+            transaction_id=begin(connector_id, meter_start) if st == "Accepted" else 0,
             id_tag_info={"status": st},
         )
 
@@ -137,6 +141,8 @@ class OcppCharger:
         self._status: str | None = None
         self._error = ""
         self._power: float | None = None
+        self._power_at = self._asked_at = clock.now()
+        self._asking: asyncio.Task | None = None
         self._register: float | None = None  # kWh, the charger's absolute meter
         self._register_start: float | None = None
         self._metered = False  # a real reading has arrived, not only the number a transaction began with
@@ -230,8 +236,12 @@ class OcppCharger:
         if status != "Charging":
             self._power = 0.0 if self._power is not None else None
 
-    def begin_transaction(self, connector: int, meter_start: int) -> int:
+    def next_transaction(self, *_) -> int:
         self._next_tx += 1
+        return self._next_tx
+
+    def begin_transaction(self, connector: int, meter_start: int) -> int:
+        self.next_transaction()
         if connector == self.connector:
             self._tx, self._register_start, self._register = self._next_tx, meter_start / 1000, meter_start / 1000
             self._metered = False
@@ -274,6 +284,7 @@ class OcppCharger:
                         total = kw
         if total is not None or phases:
             self._power = total if total is not None else sum(phases.values())
+            self._power_at = self.clock.now()
 
     # ---- charger interface --------------------------------------------------------------------------------------------
     async def state(self) -> ChargerState:
@@ -284,12 +295,31 @@ class OcppCharger:
         status = STATUS.get(self._status, Status.UNKNOWN)
         if status == Status.SUSPENDED_BY_CAR and self._paused:
             status = Status.SUSPENDED_BY_CHARGER  # some chargers say SuspendedEV when WE set the limit to 0
+        power = self._power
+        if status == Status.CHARGING and power is not None and self.clock.now() - self._power_at > FRESH:
+            self._ask_meter()
+            if self.clock.now() - self._power_at > 3 * FRESH:
+                power = None  # it may have changed long ago
         kwh = None
         if self._metered and self._register is not None and self._register_start is not None:
             kwh = max(0.0, self._register - self._register_start)
-        return ChargerState(
-            status, self.clock.now(), self._power, kwh, " ".join(x for x in (self._status, self._error) if x)
-        )
+        return ChargerState(status, self.clock.now(), power, kwh, " ".join(x for x in (self._status, self._error) if x))
+
+    def _ask_meter(self) -> None:
+        """Ask for a new reading, at most once per FRESH. Not every charger answers."""
+        if self.clock.now() - self._asked_at < FRESH or (self._asking and not self._asking.done()):
+            return
+        self._asked_at, session = self.clock.now(), self._session
+
+        async def ask():
+            try:
+                await session.call(
+                    call.TriggerMessage(requested_message="MeterValues", connector_id=self.connector), suppress=False
+                )
+            except Exception as e:  # noqa: BLE001 - optional OCPP feature
+                log.debug("TriggerMessage not supported: %s", e)
+
+        self._asking = asyncio.create_task(ask())
 
     async def _call(self, payload, ok=("Accepted",)) -> str:
         if self._session is None:

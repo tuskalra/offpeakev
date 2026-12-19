@@ -35,7 +35,7 @@ class State:
     charger_id: str = ""  # which charger these numbers belong to
     last_session_kwh: float | None = None
     lifetime_meter: bool = False  # the energy counter does not start at zero when a car is plugged in
-    plugged_at: str | None = None
+    charging_h: float = 0.0  # hours it was seen charging since it was plugged in
     was_charging: bool = False  # in the last round
     boost_tried: str = ""  # end time of the boost for which a car that had stopped was tried again
     last_tick: str | None = None
@@ -49,6 +49,7 @@ class State:
     commanded: str | None = None  # "on" | "off" | None, last command that succeeded
     commanded_at: str | None = None
     pause_owed: bool = False  # we (may) have paused the charger and not resumed it. Saved BEFORE the pause is sent
+    pausing: bool = False  # saved, and about to be sent: after a crash we cannot know whether it was
     pause_renewed_at: str | None = None  # last round in which the pause was known to be held
     switched_at: str | None = None  # last start or stop, to limit how often the relay switches
     ready_since: str | None = None  # plugged in and waiting, without any command from us
@@ -71,6 +72,7 @@ class State:
     missed: list[str] = field(default_factory=list)
     sticky: list[dict] = field(default_factory=list)  # past misses, shown in status.json for some hours
     trips: list[dict] = field(default_factory=list)  # the last calendar that could be read
+    trips_from: str = ""  # which calendar that was
 
     @property
     def held(self) -> bool:
@@ -116,8 +118,6 @@ class StateStore:
                 st.manual_since,
                 st.suspended_since,
                 st.progress_at,
-                *(g.deadline for g in goals.values()),
-                *st.warn_sent.values(),
             ]
             stamps += [
                 st.pause_renewed_at,
@@ -127,11 +127,12 @@ class StateStore:
                 st.last_readable,
                 st.meter_changed_at,
                 st.rate_at,
-                st.plugged_at,
-                *(w["until"] for w in st.sticky),
             ]
-            for s in stamps:  # a bad time stamp must not break every later round
-                if s is not None and datetime.fromisoformat(s).tzinfo is None:
+            required = [g.deadline for g in goals.values()] + [w["until"] for w in st.sticky] + [*st.warn_sent.values()]
+            for s in [
+                x for x in stamps if x is not None
+            ] + required:  # a bad time stamp must not break every later round
+                if datetime.fromisoformat(s).tzinfo is None:
                     raise ValueError("naive time stamp")
             return st
         except FileNotFoundError:

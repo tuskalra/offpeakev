@@ -48,7 +48,8 @@ For a current limit instead of a switch: `control = "current"`, `control_entity 
 ### 2. The watchdog
 A switch that is off stays off. If offpeakev or its computer died while your car was paused, the car would stay
 uncharged, so offpeakev refuses to start without this safety net. It restarts a timer in Home Assistant for as long as
-it wants the car paused. If it dies, the timer runs out and Home Assistant switches charging back on.
+it wants the car paused. If it dies, the timer runs out and Home Assistant switches charging back on. The timer is not stopped when charging
+resumes: it runs out and switches on what is already on.
 
 1. In Home Assistant: Settings, Devices & services, Helpers, Create helper, **Timer**. Name it `offpeakev` and tick
    **Restore**.
@@ -97,8 +98,9 @@ The one that matters most is `suspended_by_car`: the car is connected and *choos
 its own charge limit or timer looks the same, so offpeakev stops buying and tells you if a goal was still open. Turn off
 charging timers in the car. Watch the sensor once when your car finishes charging to find your word.
 
-An energy meter makes the count exact. One that updates rarely is fine, but then up to one update's worth of energy can
-be bought too much.
+With a session energy meter the count is the charger's own. Without a meter it is an estimate from the power, or from
+`power_kw` if there is no power reading either: the plan can then stop too early if the car charges slower than that. A meter that updates rarely is fine, but then up to one update's worth of energy
+can be bought too much.
 
 ## OCPP 1.6J
 **New. Tested with a simulated charger. Looking for the first person to confirm it on a real one.** For chargers whose settings let you enter your own OCPP server. Many chargers tied to a maker's or operator's cloud do

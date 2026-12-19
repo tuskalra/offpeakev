@@ -39,12 +39,13 @@ def ha(monkeypatch):
             if self.headers.get("Authorization") != "Bearer tok":
                 return self._send(401, {})
             e = self.path.removeprefix("/api/states/")
-            self._send(200, {"entity_id": e, "state": states[e]}) if e in states else self._send(404, {})
+            body = {"entity_id": e, "state": states.get(e), "attributes": {"finishes_at": str(len(calls))}}
+            self._send(200, body) if e in states else self._send(404, {})
 
         def do_POST(self):
             calls.append((self.path, self.rfile.read(int(self.headers["Content-Length"])).decode(), dict(self.headers)))
             if states.get("timers work", True) and "/timer/" in self.path:
-                states[json.loads(calls[-1][1])["entity_id"]] = "active" if self.path.endswith("start") else "idle"
+                states[json.loads(calls[-1][1])["entity_id"]] = "active"
             self._send(200, [])
 
     srv = HTTPServer(("127.0.0.1", 0), H)
@@ -183,7 +184,8 @@ def test_timer_starts_before_the_pause_and_is_renewed(ha):
 
     from .conftest import at
 
-    url, _, calls = ha
+    url, states, calls = ha
+    states["timer.t"] = "idle"
     clock = FakeClock(at(2026, 12, 19, 18))
     c = HomeAssistantCharger(
         clock, url, status_entity="sensor.s", control_entity="switch.c", watchdog_timer="timer.t", watchdog_minutes=90
@@ -195,16 +197,13 @@ def test_timer_starts_before_the_pause_and_is_renewed(ha):
         clock.advance(31 * 60)
         await c.keep_paused()
         await c.start()
-        assert "cancel" not in calls[-1][0]  # an accepted call is not yet a charging car: the safety net stays
-        await c.settled()
 
     asyncio.run(night())
     assert [p.removeprefix("/api/services/") for p, _, _ in calls] == [
         "timer/start",
         "switch/turn_off",
         "timer/start",
-        "switch/turn_on",
-        "timer/cancel",
+        "switch/turn_on",  # and no timer/cancel: an accepted call is not yet a charging car
     ]
     assert json.loads(calls[0][1]) == {"entity_id": "timer.t", "duration": "01:30:00"}
 
