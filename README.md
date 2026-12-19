@@ -1,5 +1,9 @@
 # offpeakev
 
+[![tests](https://github.com/tuskalra/offpeakev/actions/workflows/ci.yml/badge.svg)](https://github.com/tuskalra/offpeakev/actions)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+[![MIT licence](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
+
 **Charge your electric car or plug-in hybrid in the cheapest hours, from a charger you control. No car login.**
 
 offpeakev watches your *charger*, not your car. It looks up the electricity prices, picks the cheapest hours that still
@@ -11,7 +15,14 @@ get you ready on time, and pauses and resumes the charger. When the car stops dr
 > **Version 0.1. Tested with a simulator, a real Home Assistant and a simulated OCPP charger. Nobody has confirmed it on
 > a physical charger yet.** Trying the demo is safe. With your own charger, stay at home the first nights.
 
-## Try it in two minutes, without a charger
+## Try it now, without a charger
+
+One line, runs the demo without installing offpeakev (needs git and [uv](https://docs.astral.sh/uv/getting-started/installation/)):
+```bash
+uvx --from git+https://github.com/tuskalra/offpeakev offpeakev demo
+```
+
+### Or install it
 
 You need git and Python 3.11 or newer (`python3 --version` tells you, `py --version` on Windows;
 [python.org](https://www.python.org/downloads/) has it). No account, no charger. It is not on PyPI, so install it from
