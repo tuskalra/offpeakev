@@ -12,7 +12,7 @@ get you ready on time, and pauses and resumes the charger. When the car stops dr
 [![The dashboard playing a simulated night: a street of houses, each as tall as the electricity price at that time. A small car drives through the night, and the low houses light up while it charges.](docs/img/dashboard.gif)](https://tuskalra.github.io/offpeakev/)
 *The built-in dashboard playing a simulated night with made-up prices. The taller the house, the higher the price.*
 
-> **Version 0.1. Tested on one real charger and car** (a Zaptec Pro, through Home Assistant) **for about an hour.** It started,
+> **Version 0.2. Tested on one real charger and car** (a Zaptec Pro, through Home Assistant) **for about an hour.** It started,
 > paused, started again, and the car still charged after offpeakev was killed on purpose. Trying the demo is safe.
 > Your charger may behave differently, so stay at home the first nights. [What was tested](docs/CHARGERS.md#tested-chargers)
 
