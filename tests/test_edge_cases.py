@@ -992,3 +992,80 @@ def test_a_damaged_trip_is_not_loaded(bad):
     assert Trip.load(good).energy_kwh == 2
     with pytest.raises(ValueError):
         Trip.load(good | bad)
+
+
+# ---- sixth outside check ------------------------------------------------------------------------------------------
+
+
+def test_a_slow_lifetime_meter_does_not_pay_for_the_next_car(tmp_path):
+    rig = Rig(tmp_path, prices=[1, 9, 9, 1, 1, 1, 1], safety={"tick_seconds": 300}, **trip(2.9, "2026-12-19T23:30"))
+    rig.sim.session_meter = False
+    real, shown = rig.sim.state, {}
+
+    async def state():
+        s = await real()
+        total = shown.setdefault(minute // 100, 100 + rig.sim.total_kwh)
+        return replace(s, power_kw=None, session_kwh=None if s.status == Status.UNPLUGGED else total)
+
+    rig.sim.state = state
+    for minute in range(390):  # noqa: B007 - `state` reads it
+        if minute == 45:
+            rig.sim.unplug()
+        if minute == 61:
+            rig.sim.plug_in()
+        if minute % 5 == 0:
+            rig.tick()
+        rig.clock.advance(60)
+    assert rig.sim.session_kwh >= 2.8
+
+
+def test_a_battery_reading_is_not_believed_after_a_restart_and_a_drive(tmp_path):
+    class Car:
+        read_at = None
+
+        async def battery_percent(self):
+            return 81
+
+    car = Car()
+    rig = Rig(
+        tmp_path,
+        sim={"soc": 0.81},
+        prices=[1] * 30,
+        car=car,
+        car_table={"adapter": "ha_sensor", "battery_kwh": 60},
+        schedule={"target_percent": 80, "must_reach": True, "energy_kwh": 10, "ready_by": "23:00"},
+    )
+    rig.run(0.25)
+    rig.sim.unplug()
+    rig.tick()
+    car.read_at = rig.clock.now() + timedelta(seconds=1)
+    rig.clock.advance(12 * 60)
+    rig.sim.drive(3)
+    rig.sim.plug_in()
+    rig.boot()
+    rig.run(3)
+    assert rig.sim.session_kwh >= 9.9 and "CAR_SOC_UNKNOWN" in rig.seen
+
+
+def test_a_price_is_not_made_up_when_the_meter_is_late_after_an_outage(tmp_path):
+    rig = Rig(tmp_path, prices=[1, 10, 10], charger={"power_kw": 6}, sim={"max_kw": 6}, **trip(11))
+    real, history, frozen = rig.sim.state, History(), []
+
+    async def state():
+        s = await real()
+        if minute == 29:
+            frozen.append(s.session_kwh)
+        return replace(s, session_kwh=frozen[0]) if 70 <= minute < 75 else s
+
+    rig.sim.state = state
+    for minute in range(101):  # noqa: B007 - `state` reads it
+        if minute == 30:
+            rig.sim.fail_next(40)
+        history.update(rig.ctl, rig.tick())
+        rig.clock.advance(60)
+    assert history.session(6)["unpriced"] >= 4
+
+
+def test_a_trip_with_an_impossible_amount_is_not_loaded():
+    with pytest.raises(ValueError):
+        Trip.load({"id": "a", "start": "2026-12-19T20:00:00+01:00", "energy_kwh": 1e12, "percent": None, "label": "x"})

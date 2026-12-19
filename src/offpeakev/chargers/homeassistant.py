@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from .. import http
 from ..clock import Clock
 from ..model import ChargerState, Status
-from .base import ChargerError
+from .base import FRESH, ChargerError
 
 log = logging.getLogger("offpeakev")
 DEFAULT_STATUS_MAP: dict[str, list[str]] = {
@@ -164,7 +164,7 @@ class HomeAssistantCharger:
         """Home Assistant keeps showing the last value of a sensor that has gone quiet."""
         try:
             last = datetime.fromisoformat(data.get("last_reported") or data["last_updated"])
-            return self.clock.now() - last > timedelta(minutes=5)
+            return self.clock.now() - last > FRESH
         except (KeyError, TypeError, ValueError):
             return False
 

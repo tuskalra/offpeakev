@@ -45,6 +45,7 @@ class TickResult:
 
 STICKY = timedelta(hours=12)  # how long a missed deadline stays visible in status.json
 GAP = timedelta(minutes=10)  # not seen the charger for this long: the car may have been away meanwhile
+LATEST = timedelta(hours=3)  # an energy meter that updates rarely has shown everything after this long
 
 
 def _iso(d: datetime) -> str:
@@ -507,10 +508,14 @@ class Controller:
             st.was_full = st.not_woken = st.wake_tried = False
             st.manual_since = st.suspended_since = st.progress_at = st.ready_since = st.rate_at = None
             st.last_session_kwh = st.meter_changed_at = st.start_total_kwh = None
-            st.estimated_kwh = st.guessed_kwh = st.unmetered_kwh = st.charging_h = 0.0
+            st.estimated_kwh = st.guessed_kwh = st.charging_h = 0.0
+            if getattr(self.charger, "session_meter", False):
+                st.unmetered_kwh = 0.0  # otherwise a lifetime meter may still show it when the next car is there
             st.unplugged_since = st.unplugged_since or _iso(now)
             return
         if not st.plugged:  # new plug-in session
+            if st.unplugged_since and _since(st.unplugged_since, now) > LATEST:
+                st.unmetered_kwh = 0.0
             self._start_over()
             st.plugged, st.owned, st.unplugged_since = True, True, None
             st.progress_at, st.commanded_at = _iso(now), None
@@ -542,7 +547,9 @@ class Controller:
         # `total_kwh` = what the counter showed + `estimated_kwh` for the time the counter could not be read
         delta = 0.0
         if cs.session_kwh is not None:
-            prev = st.last_session_kwh
+            prev, guess = st.last_session_kwh, st.estimated_kwh
+            if flowed:
+                st.unmetered_kwh += self._rate(cs) * dt_h
             if prev is None or cs.session_kwh != prev:
                 # a counter that went down (or is first seen) restarted: everything it shows now is new energy
                 delta = cs.session_kwh - prev if prev is not None and cs.session_kwh >= prev else cs.session_kwh
@@ -572,13 +579,12 @@ class Controller:
                     delta = 0.0
                 else:
                     st.total_kwh -= st.estimated_kwh  # the counter includes what we had to guess
-                late = st.unmetered_kwh - delta if prev is not None else 0.0
-                st.unmetered_kwh = min(max(0.0, late), self._rate(cs) / 2)  # some meters report old readings
+                if prev is not None:  # some meters report old readings: what is still missing will show up later
+                    late = st.unmetered_kwh - max(0.0, delta - guess)
+                    st.unmetered_kwh = min(max(0.0, late), self._rate(cs) / 2)
                 st.estimated_kwh = st.guessed_kwh = 0.0
                 st.last_session_kwh, st.meter_changed_at = cs.session_kwh, _iso(now)
-            elif charging:  # a slow meter: this will show up later, and a goal that opens now did not get it
-                st.unmetered_kwh += self._rate(cs) * dt_h
-            elif st.commanded_at and _since(st.commanded_at, now) > timedelta(minutes=30):
+            elif not flowed and st.meter_changed_at and _since(st.meter_changed_at, now) > LATEST:
                 st.unmetered_kwh = 0.0  # it would have arrived by now
             st.total_kwh += delta
         elif charging and flowed:
@@ -616,13 +622,13 @@ class Controller:
         return min(self.cfg.charger.power_kw, self.state.observed_kw or self.cfg.charger.power_kw)
 
     def _start_over(self, sure: float = 0.0) -> None:
-        """The car may have been driven since we last looked: only `sure` kWh is certain to be in it, and a battery %
-        from before that moment is not true any more."""
+        """The car may have been driven since we last looked: only `sure` kWh is certain to be in it, and only a battery
+        % that the car reports from now on is believed."""
         st = self.state
-        st.soc_from = st.last_readable
+        st.soc_from = _iso(self.clock.now())
         st.goals = {k: rec for k, rec in st.goals.items() if not rec.live}
         for rec in st.goals.values():
-            rec.baseline = max(rec.baseline, st.total_kwh - sure)
+            rec.baseline = max(rec.baseline, st.total_kwh + (0.0 if sure else st.unmetered_kwh) - sure)
 
     def _observe_power(self, cs: ChargerState, now: datetime, delta: float) -> None:
         """Learn what the car really draws: a plug-in hybrid on an 11 kW charger may take 3.7 kW."""

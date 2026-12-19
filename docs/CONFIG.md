@@ -36,7 +36,7 @@ energy meter), uses the lower of the two, and replans every minute with what has
 | `ready_by` | `07:00` | Local time |
 | `energy_kwh` | `10` | Most energy to add by then. The car stops by itself when full, so round up |
 | `must_reach` | `false` | `true`: goes above `price_cap` if it must, and a miss is a critical warning |
-| `target_percent` | off | Charge to this battery %. Needs `[car]`. If the sensor drops out, its last value counts until the car is unplugged; after that, until the car reports again while plugged in, `energy_kwh` is used, with a warning, so set it too |
+| `target_percent` | off | Charge to this battery %. Needs `[car]`. If the sensor drops out, its last value counts until the car is unplugged; after that, and after offpeakev was off for more than ten minutes, until the car reports a new value, `energy_kwh` is used, with a warning, so set it too |
 | `trip_window_hours` | `36` | Trips are bought within this many hours before they must be ready. Does not change the daily goal |
 
 ## [[trip]] and [calendar]

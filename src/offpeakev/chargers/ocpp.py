@@ -25,7 +25,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ..clock import Clock
 from ..model import ChargerState, Status
-from .base import ChargerError
+from .base import FRESH, ChargerError
 
 log = logging.getLogger("offpeakev.ocpp")
 PROFILE_ID = 7101
@@ -40,9 +40,6 @@ STATUS = {
     "Unavailable": Status.FAULT,
     "Faulted": Status.FAULT,
 }
-
-
-FRESH = timedelta(minutes=4)  # a power reading older than this may no longer be true
 
 
 def _time(v) -> datetime | None:

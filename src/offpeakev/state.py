@@ -61,7 +61,7 @@ class State:
     meter_changed_at: str | None = None  # last time the energy counter moved (some update only every few minutes)
     estimated_kwh: float = 0.0  # part of the ledger that is estimated, until the counter is readable again
     guessed_kwh: float = 0.0  # the part of that for which there was no fresh reading at all
-    unmetered_kwh: float = 0.0  # what must have flowed since the counter last moved; not in the ledger yet
+    unmetered_kwh: float = 0.0  # what must have flowed but the counter has not shown yet
     counter_restarts: int = 0  # how often the session counter fell right after our own command
     soc_from: str | None = None  # a battery % from before this moment is not believed: the car may have been driven
     rate_at: str | None = None  # start of the current power measurement from the energy counter

@@ -142,6 +142,12 @@ software that depends on your charger obeying, so look at the first nights and s
 | Charger accepts a command but nothing happens | Retries and warns |
 | Repeating or mistyped calendar event | Skipped, with a warning |
 
+### Known limits
+- What the car received is only as certain as the charger's readings. When they are late, missing or ambiguous, offpeakev
+  counts less rather than more, so it sometimes buys more than you asked for. If it has to guess, it says so.
+- Two cars swapped between two looks (once a minute) are told apart only with OCPP or a session energy meter.
+- One physical charger has been tried so far. Everything else has run against simulated chargers and a real Home Assistant.
+
 ## Safety and privacy
 
 offpeakev only asks the charger to pause or resume. Electrical safety stays with the charger and the car. It sends no

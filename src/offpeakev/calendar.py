@@ -34,7 +34,12 @@ class Trip:
         if not isinstance(trip.id, str) or not isinstance(trip.label, str):
             raise ValueError("not a usable trip")
         amounts = [x for x in (trip.energy_kwh, trip.percent) if x is not None]
-        if trip.start.tzinfo is None or len(amounts) != 1 or type(amounts[0]) not in (int, float) or amounts[0] <= 0:
+        if (
+            trip.start.tzinfo is None
+            or len(amounts) != 1
+            or type(amounts[0]) not in (int, float)
+            or not 0 < amounts[0] <= (100 if trip.energy_kwh is None else 1000)
+        ):
             raise ValueError("not a usable trip")
         return trip
 

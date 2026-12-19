@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Protocol
 
 from ..model import ChargerState
+
+FRESH = timedelta(minutes=4)  # a power reading older than this may no longer be true
 
 
 class ChargerError(Exception):

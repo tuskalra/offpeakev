@@ -3,7 +3,7 @@
 **Only one physical charger has been tried so far.** Treat the first nights as a test: `offpeakev check`, then
 `offpeakev plan`, then `offpeakev run` while you are at home, and not the night before an important trip.
 
-You can always go back: stop offpeakev and it takes back its pause, then use your charger's own app as before.
+You can always go back: stop offpeakev and it asks the charger to resume. If your charger ignores that, resume it in its own app.
 
 ## Tested chargers
 | Charger | Connected through | Result |
@@ -127,10 +127,10 @@ The one that matters most is `suspended_by_car`: the car is connected and *choos
 its own charge limit or timer looks the same, so offpeakev stops buying and tells you if a goal was still open. Turn off
 charging timers in the car. Watch the sensor once when your car finishes charging to find your word.
 
-With a meter that starts at zero for each car, the count is the charger's own. A lifetime meter works too, but after an
+With a meter that starts at zero for each car, the count is the charger's own. A lifetime meter works too, but it is less certain: after an
 interruption of more than ten minutes, or when it appears late, what it shows cannot be tied to this car, and offpeakev
 rather buys too much. Without a meter it is an estimate from the power, or from
-`power_kw` if there is no power reading either: the plan can then stop too early if the car charges slower than that. If a power reading has not changed for five minutes
+`power_kw` if there is no power reading either: the plan can then stop too early if the car charges slower than that. If no power reading has arrived for four minutes
 the result is called a guess, with a warning. A meter that updates rarely is fine, but then up to one update's worth of energy
 can be bought too much.
 

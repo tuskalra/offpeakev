@@ -76,6 +76,7 @@ class History:
             self.last_at = _stamp(raw.get("last_at"))
             self.last_total = None if raw.get("last_total") is None else float(raw["last_total"])
             self.was_charging = raw.get("was_charging") is True
+            self.blind = raw.get("blind") is True
             self.charged_in = {_stamp(k): float(h) for k, h in raw.get("charged_in", [])}
         except FileNotFoundError:
             pass
@@ -92,9 +93,11 @@ class History:
         self.last_total: float | None = None
         self.charged_in: dict[datetime | None, float] = {}  # slot: hours seen charging since the ledger last moved
         self.was_charging = False
+        self.blind = False  # nobody looked for a while, and the meter has not moved since
 
     def _new_session(self) -> None:
         self.plugged_at, self.unpriced, self.was_charging = None, 0.0, False
+        self.blind = False
         self.session_kwh, self.charged_in = {}, {}
 
     def update(self, ctl, res) -> None:
@@ -124,12 +127,13 @@ class History:
                 self._charged_between(now - away, now)
             elif not self.charged_in:
                 self.charged_in[cur] = 1 / 3600
+        self.blind = self.blind or away > GAP  # until the meter moves again, it may still owe us that time
         moved = total - before if before is not None else 0.0
         if moved > 0:
             if not self.charged_in and timedelta(0) < away <= GAP:
                 self._charged_between(now - away, now)
-            self._credit(moved, self.charged_in if away <= GAP else {None: 1.0}, cur)
-            self.charged_in = {}
+            self._credit(moved, {None: 1.0} if self.blind else self.charged_in, cur)
+            self.charged_in, self.blind = {}, False
         elif moved < 0:
             self._take_back(-moved)
         if status == Status.UNPLUGGED:
@@ -161,6 +165,7 @@ class History:
                 "plugged_at": self.plugged_at,
                 "last_at": self.last_at,
                 "last_total": self.last_total,
+                "blind": self.blind,
                 "was_charging": self.was_charging,
                 "charged_in": [[k, h] for k, h in self.charged_in.items()],
             }
