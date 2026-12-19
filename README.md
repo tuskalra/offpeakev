@@ -48,9 +48,9 @@ Paid 17.47 kr (made-up sample prices); charging right at plug-in would have cost
 
 More to try:
 ```bash
-.venv/bin/offpeakev demo --trip 40           # a calendar event asks for 40 kWh by tomorrow morning
-.venv/bin/offpeakev demo --trip 120          # more than there is time for: see the warning
-.venv/bin/offpeakev demo --live-prices SE3   # last night's real market prices in Sweden (SE1 to SE4)
+.venv/bin/offpeakev demo --trip 40                    # a calendar event asks for 40 kWh by tomorrow morning
+.venv/bin/offpeakev demo --trip 40 --plug-in 03:00   # home late, too little time: see the warning
+.venv/bin/offpeakev demo --live-prices SE3            # last night's real market prices in Sweden (SE1 to SE4)
 ```
 
 What you would save depends entirely on how much your prices differ between hours, and on your fees and taxes. If your

@@ -37,8 +37,11 @@ def test_demo_trip(capsys):
     assert cli.main(["demo", "--trip"]) == 0
     out = capsys.readouterr().out
     assert "Delivered 40.0 kWh" in out and "Drive to the cabin" in out
-    assert cli.main(["demo", "--trip", "120"]) == 0
-    assert "DEADLINE_AT_RISK" in capsys.readouterr().out
+    assert cli.main(["demo", "--trip", "40", "--plug-in", "03:00"]) == 0
+    out = capsys.readouterr().out
+    assert "only 26.6 of 40.0 kWh can be delivered in time" in out and "about the same" in out
+    for bad in ("09:00", "noon"):
+        assert cli.main(["demo", "--plug-in", bad]) == 2
 
 
 def test_demo_compares_with_the_price_at_plug_in(monkeypatch):

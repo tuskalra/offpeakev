@@ -47,13 +47,14 @@ async def run_demo(
     soc: float = 0.30,
     energy: float = 25.0,
     trip: float | None = None,
+    plug_in: time = time(18),
     out=print,
 ) -> int:
     with tempfile.TemporaryDirectory(prefix="offpeakev-demo-") as d:
-        return await _run(Path(d), live_zone, soc, energy, trip, out)
+        return await _run(Path(d), live_zone, soc, energy, trip, plug_in, out)
 
 
-async def _run(folder: Path, live_zone, soc: float, energy: float, trip: float | None, out) -> int:
+async def _run(folder: Path, live_zone, soc: float, energy: float, trip, plug_in: time, out) -> int:
     raw = {
         "timezone": "Europe/Stockholm",
         "prices": {"provider": "static", "synthetic": True, "minutes": 15},
@@ -66,7 +67,7 @@ async def _run(folder: Path, live_zone, soc: float, energy: float, trip: float |
     day = datetime.now(tz).date()
     if live_zone:  # last night, because those prices are all published
         day -= timedelta(days=1)
-    start = datetime.combine(day, time(18), tzinfo=tz)
+    start = datetime.combine(day if plug_in >= time(12) else day + timedelta(days=1), plug_in, tzinfo=tz)
     ready = datetime.combine(day + timedelta(days=1), time(7), tzinfo=tz)
     if trip:  # a real calendar file, read the same way as yours would be
         ics = folder / "calendar.ics"
@@ -129,7 +130,7 @@ async def _run(folder: Path, live_zone, soc: float, energy: float, trip: float |
     out(f"Delivered {delivered:.1f} kWh, battery now {car.soc:.0%}.")
     out(
         f"Paid {paid:.2f} {unit}; charging right at plug-in would have cost {base:.2f}"
-        + (f" ({(1 - paid / base) * 100:.0f}% less)." if base > 0 else ".")
+        + (" (about the same)." if abs(base - paid) < base / 100 else f" ({(1 - paid / base) * 100:.0f}% less).")
     )
     out("Energy price only: no grid fee, tax or charging losses.")
     out("Warnings: " + (", ".join(warned) or "none"))

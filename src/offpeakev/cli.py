@@ -12,7 +12,7 @@ import shutil
 import signal
 import sys
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from importlib import resources
 from pathlib import Path
 
@@ -265,7 +265,15 @@ def cmd_demo(args) -> int:
 
     if not (0 <= args.soc <= 1 and 0 < args.energy <= 1000 and (args.trip is None or 0 < args.trip <= 1000)):
         raise ConfigError("--soc must be 0 to 1, --energy and --trip more than 0 and at most 1000")
-    return asyncio.run(run_demo(live_zone=args.live_prices, soc=args.soc, energy=args.energy, trip=args.trip))
+    try:
+        plug_in = time.fromisoformat(args.plug_in)
+    except ValueError:
+        raise ConfigError("--plug-in must be a time such as 03:00") from None
+    if not (plug_in >= time(12) or plug_in < time(7)) or plug_in.tzinfo:
+        raise ConfigError("--plug-in must be between 12:00 and 07:00 the next morning")
+    return asyncio.run(
+        run_demo(live_zone=args.live_prices, soc=args.soc, energy=args.energy, trip=args.trip, plug_in=plug_in)
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -312,8 +320,9 @@ def main(argv: list[str] | None = None) -> int:
         nargs="?",
         const=40.0,
         metavar="KWH",
-        help="add a calendar event tomorrow morning that asks for this much (default 40; try 120)",
+        help="add a calendar event tomorrow morning that asks for this much (default 40)",
     )
+    p.add_argument("--plug-in", default="18:00", metavar="HH:MM", help="when the car is plugged in (default 18:00)")
     p.set_defaults(fn=cmd_demo)
 
     args = ap.parse_args(argv)

@@ -39,7 +39,7 @@ jobs:
       - run: python3 -m venv .venv
       - run: .venv/bin/pip install .
       - run: .venv/bin/offpeakev demo
-      - run: .venv/bin/offpeakev demo --trip 120
+      - run: .venv/bin/offpeakev demo --trip 40 --plug-in 03:00
       - run: .venv/bin/offpeakev init && .venv/bin/offpeakev check && .venv/bin/offpeakev plan
   windows:
     runs-on: windows-latest
@@ -52,7 +52,7 @@ jobs:
       - run: py -m venv .venv
       - run: .venv\Scripts\pip install .
       - run: .venv\Scripts\offpeakev demo
-      - run: .venv\Scripts\offpeakev demo --trip 120
+      - run: .venv\Scripts\offpeakev demo --trip 40 --plug-in 03:00
       - run: .venv\Scripts\offpeakev init
       - run: .venv\Scripts\offpeakev check
       - run: .venv\Scripts\offpeakev plan
