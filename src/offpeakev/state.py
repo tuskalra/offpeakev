@@ -1,0 +1,123 @@
+"""Persistent state: one JSON file, written atomically. A lost or corrupt file is safe: the worst case is that
+goals are counted from zero again, which buys a little extra cheap energy, never less."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+
+@dataclass
+class GoalRec:
+    id: str
+    deadline: str  # ISO
+    energy_kwh: float
+    baseline: float  # ledger total when first seen
+    label: str = ""
+    hard: bool = True
+    source: str = "config"
+    live: bool = False
+
+
+@dataclass
+class State:
+    total_kwh: float = 0.0  # monotonic energy ledger (sum of what the charger delivered)
+    last_session_kwh: float | None = None
+    last_tick: str | None = None
+    plugged: bool = False
+    full: bool = False  # car stopped drawing: nothing more to buy until unplug
+    owned: bool = True  # we may pause the current charge
+    commanded: str | None = None  # "on" | "off" | None, last command that succeeded
+    commanded_at: str | None = None
+    manual_since: str | None = None  # someone started a charge after we paused it
+    suspended_since: str | None = None
+    progress_at: str | None = None  # last time energy flowed
+    session_start_kwh: float = 0.0  # ledger total at plug-in
+    observed_kw: float | None = None
+    unreachable: int = 0
+    command_failures: int = 0
+    start_attempts: int = 0  # starts accepted without any charging seen since
+    pause_confirmed: bool = False  # seen not charging since our last stop
+    goals: dict[str, GoalRec] = field(default_factory=dict)
+    warn_sent: dict[str, str] = field(default_factory=dict)
+    missed: list[str] = field(default_factory=list)
+
+
+class StateStore:
+    def __init__(self, directory: Path):
+        self.dir = Path(directory)
+        self.path = self.dir / "state.json"
+        self.status_path = self.dir / "status.json"
+        self.override_path = self.dir / "override.json"
+        self.recovered_from_corrupt = False
+
+    def load(self) -> State:
+        try:
+            raw = json.loads(self.path.read_text())
+            goals = {k: GoalRec(**v) for k, v in raw.pop("goals", {}).items()}
+            st = State(goals=goals, **raw)
+            stamps = [
+                st.last_tick,
+                st.commanded_at,
+                st.manual_since,
+                st.suspended_since,
+                st.progress_at,
+                *(g.deadline for g in goals.values()),
+                *st.warn_sent.values(),
+            ]
+            for s in stamps:  # a bad time stamp must not break every later round
+                if s is not None and datetime.fromisoformat(s).tzinfo is None:
+                    raise ValueError("naive time stamp")
+            return st
+        except FileNotFoundError:
+            return State()
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self.recovered_from_corrupt = True
+            try:
+                os.replace(self.path, self.path.with_suffix(".corrupt"))
+            except OSError:
+                pass
+            return State()
+
+    def save(self, st: State) -> None:
+        self._atomic(self.path, asdict(st))
+
+    def write_status(self, data: dict) -> None:
+        self._atomic(self.status_path, data, durable=False)  # rewritten every round: spare the SD card
+
+    def _atomic(self, path: Path, data: dict, durable: bool = True) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=path.name, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=2, default=str)
+                if durable:
+                    f.flush()
+                    os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    # overrides: written by `offpeakev boost` / `hold`, read by the daemon every tick
+    def read_override(self) -> dict[str, datetime]:
+        """{"boost_until": dt} or {"hold_until": dt}; anything unreadable counts as no override."""
+        out = {}
+        try:
+            for k, v in json.loads(self.override_path.read_text()).items():
+                d = datetime.fromisoformat(v)
+                if d.tzinfo is not None:
+                    out[k] = d
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
+        return out
+
+    def write_override(self, data: dict) -> None:
+        self._atomic(self.override_path, data)

@@ -1,0 +1,37 @@
+# offpeakev example configuration. This one runs with NO hardware and NO accounts:
+# a simulated charger and car, prices from elprisetjustnu.se (free, no key).
+# Every setting is documented in docs/CONFIG.md. Unknown settings are errors on purpose.
+
+timezone = "Europe/Stockholm"
+
+[prices]
+provider = "elprisetjustnu"   # also: entsoe (own token), static
+zone = "SE3"                  # SE1, SE2, SE3 or SE4
+currency = "SEK"
+# price you pay = feed price * multiplier + add   (VAT, supplier markup, grid fee per kWh)
+multiplier = 1.0
+add = 0.0
+
+[charger]
+type = "simulated"            # simulated | homeassistant | ocpp
+power_kw = 7.4
+
+[charger.simulated]           # a pretend car: 60 kWh battery at 30 %, plugged in
+battery_kwh = 60
+soc = 0.30
+
+[schedule]                    # every day: be ready by this time
+enabled = true
+ready_by = "07:00"
+energy_kwh = 25               # the most you would need to add; charging stops by itself when the car is full
+must_reach = false
+
+# A fixed trip: add this much by this time.
+# [[trip]]
+# ready_by = "2026-12-24T07:00"
+# energy_kwh = 40
+# label = "Christmas trip"
+
+[safety]
+# price_cap = 1.50            # never pay more per kWh than this for optional charging
+on_no_prices = "charge_now"   # if prices are unavailable, charge now rather than risk a flat battery

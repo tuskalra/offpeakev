@@ -1,0 +1,151 @@
+"""Calendar-aware trip fill: an event whose title or description contains `offpeakev: 40 kWh` (or `offpeakev: 80%`)
+becomes a goal "be ready before the event starts". Reads an .ics file or https URL (read-only, no account).
+Not supported: recurring events (RRULE). A tagged recurring event is reported as skipped, never silently dropped."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import http
+from .config import CalendarCfg, parse_time
+from .model import Warn
+
+
+@dataclass(frozen=True)
+class Trip:
+    id: str
+    start: datetime  # when the event starts
+    energy_kwh: float | None  # None when given as a percentage
+    percent: float | None
+    label: str
+
+
+def unfold(text: str) -> list[str]:
+    lines: list[str] = []
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if raw[:1] in (" ", "\t") and lines:
+            lines[-1] += raw[1:]
+        else:
+            lines.append(raw)
+    return lines
+
+
+def _unescape(v: str) -> str:
+    return v.replace("\\n", "\n").replace("\\N", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
+
+
+def _props(lines: list[str]):
+    for ln in lines:
+        if ":" not in ln:
+            continue
+        head, _, value = ln.partition(":")
+        name, *params = head.split(";")
+        yield name.upper(), dict(p.split("=", 1) for p in params if "=" in p), value
+
+
+def _parse_dt(
+    value: str, params: dict, tz: ZoneInfo, all_day_ready: time, warns: list[Warn], label: str
+) -> datetime | None:
+    try:
+        if params.get("VALUE", "").upper() == "DATE" or (len(value) == 8 and value.isdigit()):
+            d = date(int(value[:4]), int(value[4:6]), int(value[6:8]))
+            return datetime.combine(d, all_day_ready, tzinfo=tz)
+        naive = datetime.strptime(value.rstrip("Z"), "%Y%m%dT%H%M%S")
+        if value.endswith("Z"):
+            return naive.replace(tzinfo=UTC)
+        if "TZID" in params:
+            try:
+                return naive.replace(tzinfo=ZoneInfo(params["TZID"].strip('"')))
+            except Exception:
+                warns.append(
+                    Warn("CALENDAR_TZ_UNKNOWN", f"{label}: unknown time zone {params['TZID']!r}, used {tz.key}")
+                )
+        return naive.replace(tzinfo=tz)
+    except ValueError:
+        return None
+
+
+TAG_KWH = re.compile(r"{tag}\s*:\s*(\d+(?:[.,]\d+)?)\s*kwh", re.I)
+TAG_PCT = re.compile(r"{tag}\s*:\s*(\d+(?:[.,]\d+)?)\s*%", re.I)
+
+
+def parse_ics(text: str, cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], list[Warn]]:
+    warns: list[Warn] = []
+    trips: list[Trip] = []
+    all_day = parse_time(cfg.all_day_ready_by, "calendar.all_day_ready_by")
+    lines = unfold(text)
+    kwh_re = re.compile(TAG_KWH.pattern.replace("{tag}", re.escape(cfg.tag)), re.I)
+    pct_re = re.compile(TAG_PCT.pattern.replace("{tag}", re.escape(cfg.tag)), re.I)
+    block: list[str] | None = None
+    for ln in lines:
+        u = ln.strip().upper()
+        if u == "BEGIN:VEVENT":
+            block = []
+        elif u == "END:VEVENT" and block is not None:
+            _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns)
+            block = None
+        elif block is not None:
+            block.append(ln)
+    return trips, warns
+
+
+def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns):
+    props = list(_props(block))
+    get = lambda n: next(((p, v) for nm, p, v in props if nm == n), ({}, ""))  # noqa: E731
+    summary = _unescape(get("SUMMARY")[1])
+    desc = _unescape(get("DESCRIPTION")[1])
+    text = f"{summary}\n{desc}"
+    m_kwh, m_pct = kwh_re.search(text), pct_re.search(text)
+    if not (m_kwh or m_pct):
+        return
+    label = summary or "calendar event"
+    if get("STATUS")[1].strip().upper() == "CANCELLED":
+        return
+    if any(nm in ("RRULE", "RDATE") for nm, _, _ in props):
+        warns.append(
+            Warn(
+                "CALENDAR_RECURRING_SKIPPED",
+                f"'{label}': recurring events are not supported yet, so no charging is planned for it. "
+                "Add the individual dates as separate events.",
+                "warning",
+            )
+        )
+        return
+    params, value = get("DTSTART")
+    start = _parse_dt(value.strip(), params, tz, all_day, warns, label)
+    if start is None:
+        warns.append(
+            Warn("CALENDAR_EVENT_UNREADABLE", f"'{label}': cannot read the start time {value!r}, skipped", "warning")
+        )
+        return
+    uid = get("UID")[1] or label
+    tid = "cal-" + hashlib.sha1(f"{uid}|{start.isoformat()}".encode()).hexdigest()[:12]
+    if m_kwh:
+        trips.append(Trip(tid, start, float(m_kwh.group(1).replace(",", ".")), None, label))
+    else:
+        trips.append(Trip(tid, start, None, float(m_pct.group(1).replace(",", ".")), label))
+
+
+async def load_trips(cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], list[Warn]]:
+    """Raises http.HttpError / OSError if the calendar cannot be read."""
+    src = cfg.source.strip()
+    if src.lower().startswith("webcal://"):
+        src = "https://" + src[9:]
+    if src.lower().startswith(("http://", "https://")):
+        raw = await http.get_bytes(src, max_bytes=2 * 1024 * 1024, allow_http=cfg.allow_http)
+        text = raw.decode("utf-8", "replace")
+    else:
+        p = Path(src).expanduser()
+        if p.stat().st_size > 2 * 1024 * 1024:
+            raise OSError("calendar file larger than 2 MB")
+        text = p.read_text(encoding="utf-8", errors="replace")
+    return parse_ics(text, cfg, tz)
+
+
+def deadline_for(trip: Trip, cfg: CalendarCfg) -> datetime:
+    return trip.start.astimezone(UTC) - timedelta(minutes=cfg.buffer_minutes)

@@ -1,0 +1,26 @@
+name: Charger report
+description: Tell us whether offpeakev worked with your charger. Failures are welcome too.
+title: "Charger: "
+labels: ["charger-report"]
+body:
+  - type: input
+    id: charger
+    attributes: {label: Charger make and model}
+    validations: {required: true}
+  - type: dropdown
+    id: route
+    attributes: {label: Connected through, options: [Home Assistant, OCPP 1.6J, Something else]}
+    validations: {required: true}
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked
+      options:
+        - label: Pausing
+        - label: Resuming
+        - label: Noticing that the car was full
+  - type: textarea
+    id: states
+    attributes:
+      label: State words and anything surprising
+      description: For Home Assistant, the words your status sensor shows. Remove addresses and tokens.
