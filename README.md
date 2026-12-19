@@ -5,8 +5,8 @@
 offpeakev watches your *charger*, not your car. It looks up the electricity prices, picks the cheapest hours that still
 get you ready on time, and pauses and resumes the charger. When the car stops drawing current, it stops buying.
 
-![A simulated night: the evening peak is skipped, the cheap night hours are used](docs/img/night.svg)
-*A simulated night, made with the built-in demo.*
+![A city where each house is a quarter of an hour, and its height is the electricity price. The tall red evening towers are dark; the low houses after midnight are lit, because that is when the car charges.](docs/img/night.jpg)
+*A simulated night: prices and charging times are from the built-in demo.*
 
 > **Version 0.1. Tested with a simulator, a real Home Assistant and a simulated OCPP charger. Nobody has confirmed it on
 > a physical charger yet.** Trying the demo is safe. With your own charger, stay at home the first nights.
