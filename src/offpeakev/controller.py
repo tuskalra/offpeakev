@@ -101,7 +101,8 @@ class Controller:
         self.cal_error = ""
         self.cal_warns: list[Warn] = []
         self.upcoming: list[Goal] = []  # trips known but not yet inside their buying window
-        self.soc_known = False
+        self.soc_known, self.soc_old = False, False
+        self.soc_before: float | None = None  # a reading from before the car was plugged in: it may have less by now
         self.first_tick = True
         self.keep: set[str] = set()  # trips whose size is not known this round (no battery %): keep what we knew
         self.tight = False  # no time left to wait for the relay
@@ -119,6 +120,8 @@ class Controller:
             self.state = State(warn_sent=old.warn_sent, missed=old.missed, sticky=old.sticky, trips=old.trips)
             self.state.trips_from = old.trips_from
         self.state.charger_id = me
+        if hasattr(charger, "session_mark") and self.state.session_mark:
+            charger.session_mark = self.state.session_mark  # so that it can go on counting where it was
 
     # ---- inputs -------------------------------------------------------------------------------------------------------
     async def _refresh_prices(self, now: datetime) -> None:
@@ -147,7 +150,7 @@ class Controller:
             return
         self.cal_fetched = now
         try:
-            self.trips, self.cal_warns = await cal.load_trips(self.cfg.calendar, self.cfg.tz)
+            self.trips, self.cal_warns = await cal.load_trips(self.cfg.calendar, self.cfg.tz, now)
             self.cal_error = ""
             self.state.trips, self.state.trips_from = [t.dump() for t in self.trips], self.calendar_id
         except Exception as e:  # noqa: BLE001
@@ -157,14 +160,14 @@ class Controller:
     async def _soc(self) -> float | None:
         if self.car is None:
             return None
-        self.soc_old = False
+        self.soc_old, self.soc_before = False, None
         try:
             soc = await self.car.battery_percent()
         except Exception:  # noqa: BLE001
             return None
         at = getattr(self.car, "read_at", None)
         if soc is not None and at and self.state.soc_from and at < datetime.fromisoformat(self.state.soc_from):
-            self.soc_old = True  # from before the last drive
+            self.soc_old, self.soc_before = True, soc  # from before the last drive
             return None
         return soc
 
@@ -174,6 +177,7 @@ class Controller:
         out: list[Goal] = []
         soc = known = None
         self.keep, self.late = set(), set()
+        st_goals = self.state.goals
         need_soc = (cfg.schedule.enabled and cfg.schedule.target_percent) or any(t.percent for t in self.trips)
         if need_soc:
             soc = await self._soc()
@@ -190,10 +194,12 @@ class Controller:
                     kwh = known.energy_kwh  # the sensor dropped out: what was needed when it last answered still counts
                     warns.append(Warn("CAR_SOC_UNKNOWN", "battery % unavailable, using its last value", "info"))
                 elif soc is None:
+                    if self.soc_before is not None:
+                        kwh = max(kwh, (s.target_percent - self.soc_before) / 100 * cfg.car.battery_kwh)
                     warns.append(
                         Warn(
                             "CAR_SOC_UNKNOWN",
-                            f"battery % {'is from before the last drive' if self.soc_old else 'unavailable'}: charging {kwh:g} kWh (schedule.energy_kwh) instead of to {s.target_percent:g}%",
+                            f"battery % {'is from before the last drive' if self.soc_old else 'unavailable'}: charging {kwh:.3g} kWh instead of to {s.target_percent:g}%",
                             "warning",
                         )
                     )
@@ -222,19 +228,35 @@ class Controller:
                 self.late.add(tr.id)
             kwh = tr.energy_kwh
             if kwh is None:
-                if soc is None or cfg.car.battery_kwh <= 0:
+                known = st_goals.get(tr.id)
+                if cfg.car.battery_kwh <= 0 or self.car is None:
                     self.keep.add(tr.id)
                     warns.append(
                         Warn(
                             "CALENDAR_PERCENT_NEEDS_CAR",
-                            f"'{tr.label}': a % target needs [car] (adapter + battery_kwh) and a readable battery sensor; "
+                            f"'{tr.label}': a % target needs [car] (adapter + battery_kwh); "
                             "use kWh instead, e.g. offpeakev: 40 kWh",
                             "warning",
                             tr.id,
                         )
                     )
                     continue
-                kwh = max(0.0, (tr.percent - soc) / 100 * cfg.car.battery_kwh)
+                if soc is None and known and known.live:
+                    self.keep.add(tr.id)  # what was needed when it last answered still counts
+                    kwh = known.energy_kwh
+                elif soc is None:
+                    # Not charging at all is the worst answer. The car has what it last said, or less. If that is enough
+                    # already, or it never said anything, count from empty: most cars report again once they charge.
+                    need = (tr.percent - (self.soc_before or 0)) / 100 * cfg.car.battery_kwh
+                    kwh = need if need > 0 else tr.percent / 100 * cfg.car.battery_kwh
+                else:
+                    kwh = max(0.0, (tr.percent - soc) / 100 * cfg.car.battery_kwh)
+                if soc is None:
+                    text = (
+                        f"'{tr.label}': no battery % since the car was plugged in, so charging up to {kwh:.3g} kWh "
+                        f"instead of to {tr.percent:g}% until the car reports one"
+                    )
+                    warns.append(Warn("CAR_SOC_UNKNOWN", text, "warning", tr.id))
             out.append(Goal(tr.id, dl, kwh, tr.label, "calendar", live=tr.energy_kwh is None))
         self.soc_known = soc is not None
         window = timedelta(hours=cfg.schedule.trip_window_hours)
@@ -340,6 +362,7 @@ class Controller:
         # 2. ledger and plug transitions
         if readable:
             self._update_ledger(cs, now, warns)
+            st.session_mark = getattr(self.charger, "session_mark", None)
 
         # 3. prices, calendar
         await self._refresh_prices(now)
@@ -518,6 +541,7 @@ class Controller:
                 st.unmetered_kwh = 0.0
             self._start_over()
             st.plugged, st.owned, st.unplugged_since = True, True, None
+            st.observed_kw, st.best_kw = st.best_kw or st.observed_kw, None  # not the slow end of the last charge
             st.progress_at, st.commanded_at = _iso(now), None
         elif gap > GAP and st.full:
             st.full = st.not_woken = st.wake_tried = False  # it may have been driven while we could not look
@@ -563,7 +587,8 @@ class Controller:
                     st.lifetime_meter = not (matches or getattr(self.charger, "session_meter", False))
                     if not getattr(self.charger, "session_meter", False):
                         delta = min(delta, seen)  # it may be a lifetime meter that happens to be close
-                if delta > cfg.charger.power_kw * 1.25 * elapsed + 0.2 or (prev is None and st.lifetime_meter):
+                late = st.unmetered_kwh if prev is not None else 0.0  # old readings: it flowed, and is only shown now
+                if delta > cfg.charger.power_kw * 1.25 * elapsed + late + 0.2 or (prev is None and st.lifetime_meter):
                     if prev is not None:
                         warns.append(
                             Warn(
@@ -626,8 +651,10 @@ class Controller:
         % that the car reports from now on is believed."""
         st = self.state
         st.soc_from = _iso(self.clock.now())
-        st.goals = {k: rec for k, rec in st.goals.items() if not rec.live}
-        for rec in st.goals.values():
+        now = self.clock.now()
+        over = {k for k, rec in st.goals.items() if datetime.fromisoformat(rec.deadline) <= now}  # still to be judged
+        st.goals = {k: rec for k, rec in st.goals.items() if not rec.live or k in over}
+        for rec in (rec for k, rec in st.goals.items() if k not in over):
             rec.baseline = max(rec.baseline, st.total_kwh + (0.0 if sure else st.unmetered_kwh) - sure)
 
     def _observe_power(self, cs: ChargerState, now: datetime, delta: float) -> None:
@@ -637,7 +664,7 @@ class Controller:
         if cs.status != Status.CHARGING:
             st.rate_at = None
         elif cs.power_kw is not None:
-            kw = cs.power_kw
+            kw = cs.power_kw  # also a stale one: some sensors only speak when the value changes
         elif cs.session_kwh is not None and delta > 0:  # no power sensor: measure with the energy counter
             hours = _since(st.rate_at, now).total_seconds() / 3600
             if hours >= 1 / 6:
@@ -646,6 +673,7 @@ class Controller:
                 st.rate_at, st.rate_kwh = _iso(now), st.total_kwh
         if kw is not None and kw >= 1.0:
             st.observed_kw = kw if st.observed_kw is None else 0.8 * st.observed_kw + 0.2 * kw
+            st.best_kw = max(st.best_kw or 0.0, st.observed_kw)
 
     def _decide(self, now, plan: Plan, have_prices: bool, remaining: float, pairs) -> tuple[bool, str]:
         sf = self.cfg.safety
@@ -758,9 +786,10 @@ class Controller:
             st.suspended_since = None
         if charging and (cs.session_kwh is not None or cs.power_kw is not None):
             # energy counters may move only once an hour, so without a power reading wait much longer
-            limit = timedelta(minutes=sf.stall_minutes * (10 if cs.power_kw is None else 1))
+            kw = None if cs.stale else cs.power_kw  # an old reading says nothing about now
+            limit = timedelta(minutes=sf.stall_minutes * (10 if kw is None else 1))
             idle = _since(st.progress_at, now)
-            if idle >= limit and (cs.power_kw is None or cs.power_kw < sf.stall_kw):
+            if idle >= limit and (kw is None or kw < sf.stall_kw):
                 why = f"charging but no energy for {idle.total_seconds() / 60:.0f} min"
         if why and not st.full:
             asleep = (

@@ -58,13 +58,17 @@ def _unescape(v: str) -> str:
     return v.replace("\\n", "\n").replace("\\N", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
 
 
+HEAD = re.compile(r'((?:[^":]|"[^"]*")+):')  # up to the first colon that is not in quotes
+PARTS = re.compile(r'(?:[^";]|"[^"]*")+')  # the same for semicolons
+
+
 def _props(lines: list[str]):
     for ln in lines:
-        if ":" not in ln:
+        m = HEAD.match(ln)
+        if not m:
             continue
-        head, _, value = ln.partition(":")
-        name, *params = head.split(";")
-        yield name.upper(), {k.upper(): v for k, _, v in (p.partition("=") for p in params)}, value
+        name, *params = [p for p in PARTS.findall(m[1]) if p]
+        yield name.upper(), {k.upper(): v for k, _, v in (p.partition("=") for p in params)}, ln[m.end() :]
 
 
 def _parse_dt(
@@ -94,7 +98,8 @@ TAG_ANY = r"{tag}\s*(?:[:=]|\d)"  # looks like someone meant to plan a charge
 TAG_PCT = re.compile(r"{tag}\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*%", re.I)
 
 
-def parse_ics(text: str, cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], list[Warn]]:
+def parse_ics(text: str, cfg: CalendarCfg, tz: ZoneInfo, now: datetime | None = None) -> tuple[list[Trip], list[Warn]]:
+    """With `now`, events that began more than a day before it are left out: nobody can act on them."""
     warns: list[Warn] = []
     trips: list[Trip] = []
     all_day = parse_time(cfg.all_day_ready_by, "calendar.all_day_ready_by")
@@ -110,7 +115,7 @@ def parse_ics(text: str, cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], li
         if u == "BEGIN:VEVENT":
             block, alarm = [], False
         elif u == "END:VEVENT" and block is not None:
-            _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns)
+            _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns, now)
             block = None
         elif u in ("BEGIN:VALARM", "END:VALARM"):
             alarm = u.startswith("BEGIN")
@@ -124,7 +129,18 @@ def parse_ics(text: str, cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], li
     return trips, warns
 
 
-def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns):
+def _over(props, start: datetime | None, tz: ZoneInfo, now: datetime | None) -> bool:
+    rules = [v for nm, _, v in props if nm in ("RRULE", "RDATE")]
+    if rules:  # it goes on for ever, unless every rule names an end
+        ends = [re.search(r"UNTIL=(\w+)", v, re.I) for v in rules]
+        dates = [_parse_dt(m[1], {}, tz, time(23, 59), [], "") if m else None for m in ends]
+        last = None if None in dates else max(d for d in dates if d)
+    else:
+        last = start
+    return bool(now and last and last < now - timedelta(days=1))
+
+
+def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns, now):
     props = list(_props(block))
     get = lambda n: next(((p, v) for nm, p, v in props if nm == n), ({}, ""))  # noqa: E731
     summary = _unescape(get("SUMMARY")[1])
@@ -133,6 +149,11 @@ def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns):
     m_kwh, m_pct = kwh_re.search(text), pct_re.search(text)
     label = summary or "calendar event"
     if get("STATUS")[1].strip().upper() == "CANCELLED":
+        return
+    params, value = get("DTSTART")
+    tz_warns: list[Warn] = []
+    start = _parse_dt(value.strip(), params, tz, all_day, tz_warns, label)
+    if _over(props, start, tz, now):
         return
     if not (m_kwh or m_pct):
         if re.search(TAG_ANY.replace("{tag}", re.escape(cfg.tag)), text, re.I):
@@ -164,8 +185,7 @@ def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns):
             )
         )
         return
-    params, value = get("DTSTART")
-    start = _parse_dt(value.strip(), params, tz, all_day, warns, label)
+    warns += tz_warns
     if start is None:
         warns.append(
             Warn(
@@ -184,7 +204,7 @@ def _event(block, kwh_re, pct_re, cfg, tz, all_day, trips, warns):
     )
 
 
-async def load_trips(cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], list[Warn]]:
+async def load_trips(cfg: CalendarCfg, tz: ZoneInfo, now: datetime | None = None) -> tuple[list[Trip], list[Warn]]:
     """Raises http.HttpError / OSError / ValueError if the calendar cannot be read."""
     src = cfg.source.strip()
     if src.lower().startswith("webcal://"):
@@ -197,7 +217,7 @@ async def load_trips(cfg: CalendarCfg, tz: ZoneInfo) -> tuple[list[Trip], list[W
         if p.stat().st_size > 2 * 1024 * 1024:
             raise OSError("calendar file larger than 2 MB")
         text = p.read_text(encoding="utf-8", errors="replace")
-    return parse_ics(text, cfg, tz)
+    return parse_ics(text, cfg, tz, now)
 
 
 def deadline_for(trip: Trip, cfg: CalendarCfg) -> datetime:

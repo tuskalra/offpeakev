@@ -151,6 +151,7 @@ class OcppCharger:
         self._asking: asyncio.Task | None = None
         self._register: float | None = None  # kWh, the charger's absolute meter
         self._register_start: float | None = None
+        self._mark: list | None = None  # `session_mark` from before our own restart
         self._left = False  # the car was unplugged, and the controller has not heard it yet
         self._metered = False  # a real reading has arrived, not only the number a transaction began with
         self._tx: int | None = None
@@ -239,10 +240,28 @@ class OcppCharger:
             return
         self._status, self._error = status, "" if error == "NoError" else error
         if status == "Available":
-            self._tx = self._register_start = None
+            self._tx = self._register_start = self._mark = None
             self._left = True
         if status != "Charging":
             self._power = 0.0 if self._power is not None else None
+
+    @property
+    def session_mark(self) -> list | None:
+        """[transaction number, meter at its start]. The controller saves it and gives it back after a restart."""
+        if self._tx is None or self._register_start is None:
+            return self._mark
+        return [self._tx, self._register_start]
+
+    @session_mark.setter
+    def session_mark(self, mark: list | None) -> None:
+        self._mark = mark
+
+    def _first_reading(self, tx: int | None) -> float | None:
+        """Where this session began. Only the transaction we numbered ourselves is sure to be the same one."""
+        match self._mark:
+            case [int(number), int() | float() as start] if tx == number and start <= (self._register or 0.0):
+                return start
+        return self._register
 
     def next_transaction(self, *_) -> int:
         self._next_tx += 1
@@ -266,7 +285,8 @@ class OcppCharger:
         if tx is not None and self._tx is None:
             self._tx = tx  # we restarted in the middle of a transaction
         phases: dict[str, float] = {}
-        total, measured = None, self.clock.now()
+        total = None
+        now = measured = self.clock.now()
         for mv in meter_value:
             for sv in mv.get("sampled_value", []):
                 try:
@@ -283,10 +303,10 @@ class OcppCharger:
                 if kind == "Energy.Active.Import.Register" and not phase:
                     self._register, self._metered = val if unit == "kWh" else val / 1000, True
                     if self._register_start is None:
-                        self._register_start = self._register
+                        self._register_start = self._first_reading(tx)
                 elif kind == "Power.Active.Import":
                     kw = val if unit == "kW" else val / 1000
-                    measured = min(measured, _time(mv.get("timestamp")) or measured)
+                    measured = min(now, _time(mv.get("timestamp")) or now)  # of the reading we keep: the last one
                     if phase:
                         phases[phase] = kw
                     else:

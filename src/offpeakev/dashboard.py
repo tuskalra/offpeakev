@@ -253,7 +253,9 @@ def frame(ctl, res, hist: History) -> dict:
     tz = ctl.cfg.tz
     plan: dict[str, float] = {}
     top = ctl.cfg.charger.power_kw
-    power = min(top, ctl.state.observed_kw or top)  # the car may be slower than the charger: do not flatter us
+    power = min(
+        top, ctl.state.best_kw or ctl.state.observed_kw or top
+    )  # the car may be slower than the charger: do not flatter us
     starts = {**{s.start: s for s in ctl.planned_on}, **hist.slots}
     for a in res.plan.allocations:  # an allocation can begin inside a slot: show it on that slot
         a_start = a.start.astimezone(UTC)

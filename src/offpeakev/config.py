@@ -206,9 +206,12 @@ def from_dict(raw: dict) -> Config:
                 raise ConfigError(f"{key}: expected a table, written as [{key}]")
             tbl = dict(raw.pop(key))
             opts: dict[str, Any] = {}
-            sub = tbl.pop(tbl.get("type", tbl.get("adapter", "")), None) if isinstance(tbl, dict) else None
+            kind = tbl.get(
+                "type" if key == "charger" else "adapter", getattr(cfg, attr).type if key == "charger" else ""
+            )
+            sub = tbl.get(kind) if isinstance(kind, str) else None
             if isinstance(sub, dict):
-                opts = sub
+                opts = tbl.pop(kind)
             # reject sub-tables for adapters that are not selected (typos / forgotten switch)
             stray = [k for k, v in tbl.items() if isinstance(v, dict)]
             if stray:

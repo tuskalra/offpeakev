@@ -170,7 +170,7 @@ class HomeAssistantCharger:
             return False
 
     async def check(self) -> list[str]:
-        """Problems with the entities that state() does not read. Used by `offpeakev check`."""
+        """Problems that state() does not show while no car is plugged in. Used by `offpeakev check`."""
         problems = []
         for what, entity in (("control_entity", self.control_entity), ("watchdog_timer", self.watchdog_timer)):
             if not entity:
@@ -181,6 +181,18 @@ class HomeAssistantCharger:
                     problems.append(f"{what} {entity} is {raw} in Home Assistant")
             except ChargerError as e:
                 problems.append(f"{what}: {e}")
+        for what, entity in (("power_entity", self.power_entity), ("energy_entity", self.energy_entity)):
+            try:  # without a car they may be unavailable, but they must exist
+                if entity:
+                    await self._entity(entity)
+            except ChargerError as e:
+                problems.append(f"{what}: {e}")
+        if self.watchdog_automation:
+            try:
+                if (raw := await self._entity(self.watchdog_automation)) != "on":
+                    problems.append(f"watchdog_automation {self.watchdog_automation} is {raw}, it must be on")
+            except ChargerError as e:
+                problems.append(f"watchdog_automation: {e}")
         return problems
 
     async def _renew(self) -> None:

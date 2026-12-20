@@ -217,7 +217,8 @@ def test_compares_at_the_speed_of_the_car(tmp_path):
     res, seen = rig.tick(), []
     hist.session = lambda kw: seen.append(kw) or {}
     for observed, want in ((3.7, 3.7), (None, 11.0), (50, 11.0)):
-        rig.ctl.cfg.charger.power_kw, rig.ctl.state.observed_kw = 11.0, observed
+        rig.ctl.cfg.charger.power_kw, rig.ctl.state.best_kw = 11.0, observed
+        rig.ctl.state.observed_kw = observed
         dashboard.frame(rig.ctl, res, hist)
         assert seen[-1] == want
 

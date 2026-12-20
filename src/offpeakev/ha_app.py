@@ -316,7 +316,10 @@ async def make_automation(ha: HomeAssistant, want: dict, timer: str, wait: float
         last = _switch_on(have)
         if last and last != _switch_on(want) and (await ha.get(f"states/{timer}"))["state"] != "idle":
             # Another charger than last time. If that one was left paused, nothing else would switch it on again.
-            await ha.post(*last)
+            try:
+                await ha.post(*last)
+            except http.HttpError as e:  # perhaps it was removed from Home Assistant
+                log.warning("could not switch on the old charger %s (%s): check it", last[1]["entity_id"], e)
         await ha.post(path, want)
         log.info("wrote the automation '%s' in Home Assistant", want["alias"])
     for _ in range(15):

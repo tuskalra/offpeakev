@@ -67,6 +67,10 @@ class State:
     rate_at: str | None = None  # start of the current power measurement from the energy counter
     rate_kwh: float = 0.0
     observed_kw: float | None = None
+    best_kw: float | None = (
+        None  # the highest `observed_kw` since the car was plugged in: charging slows down at the end
+    )
+    session_mark: list | None = None  # the charger's own note about the running session, given back after a restart
     unreachable: int = 0
     command_failures: int = 0
     start_attempts: int = 0  # starts accepted without any charging seen since

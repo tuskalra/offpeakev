@@ -80,6 +80,9 @@ class _Dry:
 
     def __init__(self, inner):
         self.inner, self.name = inner, inner.name
+        for k in ("pause_lapse", "session_meter"):  # what the controller wants to know about a charger
+            if hasattr(inner, k):
+                setattr(self, k, getattr(inner, k))
 
     async def state(self):
         return await self.inner.state()
@@ -162,7 +165,7 @@ async def cmd_check(args) -> int:
         from . import calendar as cal
 
         try:
-            trips, warns = await cal.load_trips(cfg.calendar, cfg.tz)
+            trips, warns = await cal.load_trips(cfg.calendar, cfg.tz, clock.now())
             print(f"calendar OK: {len(trips)} tagged event(s)")
             for w in warns:
                 print(f"  [{w.severity}] {w.code}: {w.message}")
