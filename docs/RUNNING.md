@@ -20,7 +20,7 @@ docker compose logs -f
 Your settings and its memory are in `data/`. Tokens go in `.env`, such as `HA_TOKEN=...`. To see the dashboard, add
 `host = "0.0.0.0"` under `[dashboard]` in `data/config.toml`, then `docker compose restart`. After a change in `.env`, run `docker compose up -d`
 instead. Inside a container names ending in `.local` usually do not work: write the IP address of Home Assistant in `url`. After `git pull`, update with
-`docker compose up -d --build`. The other commands work inside it: `docker compose exec offpeakev plan`.
+`docker compose up -d --build`. The other commands work inside it: `docker compose exec offpeakev offpeakev plan`.
 
 ## The dashboard
 ```toml

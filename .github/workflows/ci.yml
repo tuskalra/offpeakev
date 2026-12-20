@@ -68,7 +68,7 @@ jobs:
       - run: sed -i '/^enabled = true  .*page with/a host = "0.0.0.0"' data/config.toml
       - run: docker compose up -d
       - run: for i in $(seq 30); do curl -sf http://localhost:8321/data.json | grep -q frames && exit 0; sleep 1; done; docker compose logs; exit 1
-      - run: docker compose exec -T offpeakev plan
+      - run: docker compose exec -T offpeakev offpeakev plan
   links:
     # every file and heading the docs link to exists
     runs-on: ubuntu-latest
