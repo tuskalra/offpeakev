@@ -5,9 +5,10 @@ RUN pip install --no-cache-dir "/src[ocpp]" && rm -rf /src \
  && useradd --uid 1000 --create-home offpeakev && mkdir /data && chown offpeakev /data
 USER offpeakev
 # "~" in the settings is /data, whichever user number it runs as
-ENV HOME=/data
+ENV HOME=/data OFFPEAKEV_CONFIG=/data/config.toml
 VOLUME /data
 EXPOSE 8321
-HEALTHCHECK --interval=5m --start-period=2m CMD ["offpeakev", "status", "--check", "-c", "/data/config.toml"]
+# Only whether it runs. A warning about your car is no reason to restart it
+HEALTHCHECK --interval=5m --start-period=2m CMD ["offpeakev", "status", "--check", "--alive", "--max-age", "900"]
 ENTRYPOINT ["offpeakev"]
-CMD ["run", "-c", "/data/config.toml"]
+CMD ["run"]

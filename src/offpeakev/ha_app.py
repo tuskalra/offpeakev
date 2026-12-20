@@ -47,6 +47,10 @@ MEANS = {  # what the settings page calls it: what the program calls it
 HINTS = ("charger", "charging", "wallbox", "evse", "zaptec", "easee", "wallbe", "go_e", "goe_", "keba", "ocpp", "zappi")
 
 
+class NotThere(ConfigError):
+    """Home Assistant does not know this entity. After a power cut it may appear a few minutes later."""
+
+
 class HomeAssistant:
     """The few things the app asks of Home Assistant besides switching the charger."""
 
@@ -208,6 +212,8 @@ def to_config(opt: dict, tz: str, units: dict[str, str], timer: str, automation:
     if opt.get("calendar_url"):
         raw["calendar"] = {"source": opt["calendar_url"]}
     if opt.get("battery_sensor"):
+        if not opt.get("battery_kwh"):
+            raise ConfigError("battery_sensor also needs battery_kwh, the size of the car's battery")
         car = {"url": URL, "token_env": TOKEN, "entity": opt["battery_sensor"]}
         raw["car"] = {"adapter": "ha_sensor", "battery_kwh": opt.get("battery_kwh", 0), "ha_sensor": car}
     if opt.get("charge_to_percent"):
@@ -338,6 +344,7 @@ async def make_automation(ha: HomeAssistant, want: dict, timer: str, wait: float
 
 
 async def prepare(opt: dict, ha: HomeAssistant, state_dir: Path) -> tuple[Config, Notifier] | None:
+    opt = {k: v.strip() if isinstance(v, str) else v for k, v in opt.items() if v is not None}
     core = await ha.ready()
     states = {s["entity_id"]: s for s in await ha.get("states")}
     control, status = opt.get("charger_control"), opt.get("charger_status")
@@ -351,7 +358,7 @@ async def prepare(opt: dict, ha: HomeAssistant, state_dir: Path) -> tuple[Config
         raise ConfigError(f"charger_control: {control} is not a switch or a number")
     for name in ("charger_control", "charger_status", "charger_power", "charger_energy", "battery_sensor"):
         if opt.get(name) and opt[name] not in states:
-            raise ConfigError(f"{name}: Home Assistant does not know {opt[name]}. Copy it from Settings, Devices")
+            raise NotThere(f"{name}: Home Assistant does not know {opt[name]}. Copy it from Settings, Devices")
     units = {e: s["attributes"].get("unit_of_measurement") for e, s in states.items()}
     phone = opt.get("notify") or ""
     if phone:
@@ -401,8 +408,8 @@ async def serve(opt: dict, folder: Path, ha: HomeAssistant | None = None, wait: 
             ready = await prepare(opt, ha, folder)
             break
         except (ConfigError, http.HttpError, OSError) as e:
-            if left and not isinstance(e, ConfigError):  # Home Assistant may be restarting
-                log.info("trying again: %s", e)
+            if left and (isinstance(e, NotThere) or not isinstance(e, ConfigError)):  # it may be restarting
+                log.warning("trying again: %s", e)
                 await asyncio.sleep(wait)
                 continue
             log.error("%s", e)

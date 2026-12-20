@@ -1,5 +1,5 @@
 name: offpeakev
-version: "0.2.0"
+version: "0.2.1"
 slug: offpeakev
 description: Charge your electric car in the cheapest hours, by switching the charger. No car login.
 url: https://github.com/tuskalra/offpeakev

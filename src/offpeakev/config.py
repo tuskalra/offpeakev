@@ -261,8 +261,16 @@ RANGES = {
 
 
 def validate(cfg: Config) -> None:
+    euro = cfg.prices.provider in ("awattar", "entsoe")
+    if euro and cfg.prices.multiplier == 1 and cfg.prices.currency not in ("", "EUR"):
+        raise ConfigError(
+            f"prices.currency: {cfg.prices.provider} gives prices in EUR. Remove the currency line, or set "
+            f"prices.multiplier to what one euro costs in {cfg.prices.currency}"
+        )
     if not cfg.prices.currency:
-        cfg.prices.currency = "EUR" if cfg.prices.provider in ("awattar", "entsoe") else "SEK"
+        cfg.prices.currency = "EUR" if euro else "SEK"
+    if cfg.prices.minutes not in (15, 30, 60):
+        raise ConfigError(f"prices.minutes must be 15, 30 or 60, got {cfg.prices.minutes}")
     for (section, name), (low, high) in RANGES.items():
         v = getattr(getattr(cfg, section), name)
         if v is not None and not low <= v <= high:
@@ -296,6 +304,11 @@ def validate(cfg: Config) -> None:
         isinstance(n, str) for n in cfg.dashboard.allowed_names
     ):
         raise ConfigError('dashboard.allowed_names must be a list such as ["pi.home"]')
+    if cfg.dashboard.only_from not in ("", "127.0.0.1", "::1") and cfg.dashboard.host in ("127.0.0.1", "localhost"):
+        raise ConfigError(
+            f"dashboard.only_from = {cfg.dashboard.only_from!r} cannot reach the page while host is this computer only. "
+            'Set host = "0.0.0.0"; other addresses still get no answer'
+        )
     if cfg.notify.ntfy_url and not cfg.notify.ntfy_url.startswith(("https://", "http://")):
         raise ConfigError("notify.ntfy_url must start with https://")
     if cfg.notify.ntfy_url.startswith("http://") and not cfg.notify.allow_http:

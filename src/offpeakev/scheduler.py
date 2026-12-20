@@ -121,14 +121,6 @@ def plan(
                 skipped = min(left, dear)
                 if skipped > EPS:
                     result.skipped[g.id] = skipped
-                    result.warnings.append(
-                        Warn(
-                            "SKIPPED_PRICE_CAP",
-                            f"{g.label or g.id}: {skipped:.1f} kWh not scheduled, the hours left before the deadline cost more than the price cap {price_cap:g}",
-                            "info",
-                            g.id,
-                        )
-                    )
                 left -= skipped
         if left > EPS:
             result.shortfall[g.id] = left
@@ -137,6 +129,20 @@ def plan(
                     "DEADLINE_AT_RISK",
                     f"{g.label or g.id}: only {r - left:.1f} of {r:.1f} kWh can be delivered in time",
                     "critical",
+                    g.id,
+                )
+            )
+    for g, r in live:  # what a later goal bought before this deadline counts for both
+        if g.id not in result.skipped:
+            continue
+        skipped = min(result.skipped.pop(g.id), r - delivered_before(g.deadline))
+        if skipped > EPS:
+            result.skipped[g.id] = skipped
+            result.warnings.append(
+                Warn(
+                    "SKIPPED_PRICE_CAP",
+                    f"{g.label or g.id}: {skipped:.1f} kWh not scheduled, the hours left before the deadline cost more than the price cap {price_cap:g}",
+                    "info",
                     g.id,
                 )
             )

@@ -57,7 +57,7 @@ resumes: it runs out and switches on what is already on.
 1. In Home Assistant: Settings, Devices & services, Helpers, Create helper, **Timer**. Name it `offpeakev` and tick
    **Restore**.
 2. Settings, Automations & scenes, Create automation, menu (three dots), Edit in YAML. Paste this, with your own
-   switch, your own status sensor and the word it shows when charging is paused, and save:
+   switch, your own status sensor and the words it shows when charging is paused, when there is no car and when the car is full, and save:
 
 ```yaml
 alias: offpeakev watchdog
@@ -75,6 +75,13 @@ conditions:
   - condition: state
     entity_id: timer.offpeakev
     state: idle
+  - condition: template        # only after a recent pause: later, an "off" is yours
+    value_template: "{{ now() - states['timer.offpeakev'].last_changed < timedelta(hours=6) }}"
+  - condition: not
+    conditions:
+      - condition: state
+        entity_id: sensor.my_charger_status
+        state: "disconnected"
   - condition: or
     conditions:
       - condition: state
@@ -89,6 +96,14 @@ actions:
       entity_id: switch.my_charger_charging
   - delay: "00:01:00"
   - if:
+      - condition: state
+        entity_id: timer.offpeakev
+        state: idle
+      - condition: not         # some switches show "off" when there is no car, or when it is full
+        conditions:
+          - condition: state
+            entity_id: sensor.my_charger_status
+            state: ["disconnected", "completed"]
       - condition: or
         conditions:
           - condition: state
@@ -101,14 +116,14 @@ actions:
       - action: persistent_notification.create
         data:
           title: Car charger
-          message: The charger is still paused although offpeakev is not running. Trying again every 5 minutes.
+          message: The charger still looks paused although offpeakev does not ask for a pause. Trying again every 5 minutes.
+          notification_id: offpeakev_watchdog
 ```
 3. Try it: pause the charger by hand, go to Developer tools, Actions, run **Timer: Start** on `timer.offpeakev` with a
    duration of 10 seconds. The charger must switch on when it ends.
 
 The second trigger covers a power cut in which Home Assistant was down when the timer ended. The third tries again if the
-charger ignored the command; it looks at the status sensor too, because some switches show "on" although nothing happened. It also means that a pause you set by hand ends within five minutes while offpeakev is not
-pausing: switch the automation off if you want the charger to stay off. `watchdog_minutes`
+charger ignored the command; it looks at the status sensor too, because some switches show "on" although nothing happened. It also means that a pause you set by hand ends within five minutes, for six hours after offpeakev's last pause: switch the automation off if you want the charger to stay off. `watchdog_minutes`
 (30, between 10 and 240) is how long a pause may outlive offpeakev. With `control = "current"`, let the automation set
 the number back to your normal current instead. If you have another safety net, `no_watchdog = true` turns this off. With
 `watchdog_automation = "automation.offpeakev_watchdog"` offpeakev also refuses to pause while that automation is missing or off.

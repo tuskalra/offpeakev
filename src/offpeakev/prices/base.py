@@ -35,7 +35,7 @@ def adjust(slots: list[Slot], multiplier: float, add: float) -> list[Slot]:
     """price = raw * multiplier + add  (VAT, supplier markup, grid fee per kWh)."""
     if multiplier == 1.0 and add == 0.0:
         return slots
-    return [Slot(s.start, s.minutes, s.price * multiplier + add) for s in slots]
+    return [Slot(s.start, s.minutes, s.price * multiplier + add, s.estimated) for s in slots]
 
 
 def keep_known(fresh: list[Slot], held: list[Slot], now: datetime) -> list[Slot]:

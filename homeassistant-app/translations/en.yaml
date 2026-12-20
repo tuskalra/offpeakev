@@ -10,7 +10,7 @@ configuration:
     description: What your car and charger really reach together. If you are not sure, choose the lower number. Then it starts earlier.
   price_area:
     name: Price area
-    description: Sweden (SE), Germany (DE) and Austria (AT) work right away. The others need a free ENTSO-E token and have not been tried live.
+    description: Sweden (SE), Germany (DE) and Austria (AT) work right away. The others need a free ENTSO-E token, have not been tried live, and their prices are in euro per kWh.
   ready_by:
     name: Ready by
     description: The time your car should be ready, every day.
@@ -25,7 +25,7 @@ configuration:
     description: Such as notify.mobile_app_my_phone. Warnings always show in Home Assistant too.
   calendar_url:
     name: Calendar link
-    description: The private .ics link of your calendar. An event with "offpeakev 40 kWh" in it becomes a trip.
+    description: The private .ics link of your calendar. An event with "offpeakev: 40 kWh" in it becomes a trip.
   charger_power:
     name: Charger power sensor
     description: Makes the plan more exact.
@@ -37,7 +37,7 @@ configuration:
     description: Needed if the charger switch is a number. The current to charge with. Never more than your charger and cable are made for.
   price_multiplier:
     name: Price times
-    description: For example 1.25 to add 25 percent VAT.
+    description: For example 1.25 to add 25 percent VAT. Where prices are in euro, it can also turn them into your own currency.
   price_add:
     name: Price plus
     description: Fees per kWh, added after the multiplication.

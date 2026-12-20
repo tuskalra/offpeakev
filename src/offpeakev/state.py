@@ -91,6 +91,7 @@ class State:
 def _checked(cls, raw: dict):
     """Build `cls`, refusing a value of the wrong kind: it would break every later round."""
     hints = get_type_hints(cls)
+    raw = {k: v for k, v in raw.items() if k in hints}  # saved by another version
     for name, value in raw.items():
         want = hints[name]
         kinds = get_args(want) if isinstance(want, UnionType) else (want,)
@@ -113,6 +114,8 @@ class StateStore:
     def load(self) -> State:
         try:
             raw = json.loads(self.path.read_text())
+            if "total_kwh" not in raw:
+                raise ValueError("not our file")
             goals = {k: _checked(GoalRec, v) for k, v in raw.pop("goals", {}).items()}
             if any(k != g.id for k, g in goals.items()):
                 raise ValueError("goal ids do not match")
@@ -182,6 +185,14 @@ class StateStore:
                     f.flush()
                     os.fsync(f.fileno())
             os.replace(tmp, path)
+            if durable and os.name == "posix":  # the new name must survive a power cut too
+                folder = os.open(self.dir, os.O_RDONLY)
+                try:
+                    os.fsync(folder)
+                except OSError:  # some network drives cannot
+                    pass
+                finally:
+                    os.close(folder)
         except BaseException:
             try:
                 os.unlink(tmp)

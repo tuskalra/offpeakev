@@ -30,7 +30,7 @@ from .prices.base import adjust, tidy
 from .state import StateStore
 
 log = logging.getLogger("offpeakev")
-DEFAULT_CONFIG = "~/.config/offpeakev/config.toml"
+DEFAULT_CONFIG = os.environ.get("OFFPEAKEV_CONFIG") or "~/.config/offpeakev/config.toml"
 
 
 def _load(args) -> Config:
@@ -124,10 +124,10 @@ async def cmd_plan(args) -> int:
 
 async def cmd_check(args) -> int:
     cfg = _load(args)
+    feed = build_feed(cfg)
     print(f"config OK ({args.config})")
     problems = 0
     clock = RealClock()
-    feed = build_feed(cfg)
     try:
         slots = adjust(tidy(await feed.fetch(clock.now())), cfg.prices.multiplier, cfg.prices.add)
         now = clock.now()
@@ -180,7 +180,10 @@ async def cmd_check(args) -> int:
         else:
             print("test message FAILED, see the line above")
             problems += 1
-    if not cfg.notify.ntfy_url:
+    if args.notify and not cfg.notify.ntfy_url:
+        print("test message FAILED: [notify] ntfy_url is not set")
+        problems += 1
+    elif not cfg.notify.ntfy_url:
         print("note: no [notify] ntfy_url, so warnings reach only the log and status.json, not your phone")
     print("ALL OK" if not problems else f"{problems} problem(s)")
     return 1 if problems else 0
@@ -269,7 +272,7 @@ async def cmd_status(args) -> int:
             return await stale(
                 f"last update {age / 60:.0f} min ago: offpeakev is not running, so nothing is being planned"
             )
-        if any(w["severity"] == "critical" for w in data.get("warnings", [])):
+        if not args.alive and any(w["severity"] == "critical" for w in data.get("warnings", [])):
             print("CRITICAL warning present", file=sys.stderr)
             return 1
     return 0
@@ -280,7 +283,7 @@ async def cmd_override(args) -> int:
     store = StateStore(cfg.state_path)
     if args.cmd != "release" and not (math.isfinite(args.hours) and 0 < args.hours <= 168):
         raise ConfigError("--hours must be more than 0 and at most 168")
-    until = (datetime.now().astimezone() + timedelta(hours=args.hours)).isoformat(timespec="minutes")
+    until = (datetime.now().astimezone() + timedelta(hours=args.hours)).isoformat(timespec="seconds")
     soon = "Takes effect within about a minute, if `offpeakev run` is running."
     if args.cmd == "boost":
         ov = {"boost_until": until}
@@ -339,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg_arg(sub.add_parser("run", help="run the controller")).set_defaults(fn=cmd_run)
     p = cfg_arg(sub.add_parser("status", help="show the last status written by `run`"))
     p.add_argument("--check", action="store_true", help="exit non-zero if stale or critical (for monitoring)")
+    p.add_argument("--alive", action="store_true", help="with --check: a critical warning is fine, stale is not")
     p.add_argument("--notify", action="store_true", help="with --check: send a phone message if stale")
     p.add_argument("--max-age", type=int, default=300, help="seconds before status counts as stale")
     p.set_defaults(fn=cmd_status)

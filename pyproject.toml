@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "offpeakev"
-version = "0.2.0"
+version = "0.2.1"
 description = "Charge an electric car or plug-in hybrid in the cheapest hours, driven by the charger, not a car login."
 readme = "README.md"
 requires-python = ">=3.11"

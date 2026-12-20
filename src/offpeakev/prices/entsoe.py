@@ -71,8 +71,16 @@ class Entsoe:
         if root.tag.startswith("Acknowledgement"):
             raise PriceError("entsoe: " + (root.findtext(".//Reason/text") or "no data for this request"))
         found: dict[int, dict[datetime, Slot]] = {}
+        periods: list[ET.Element] = []
         try:
-            for period in root.iter("Period"):
+            for series in root.iter("TimeSeries"):
+                # day-ahead only: some zones also publish the prices of later auctions
+                if series.findtext("contract_MarketAgreement.type", "A01") != "A01":
+                    continue
+                if series.findtext("classificationSequence_AttributeInstanceComponent.position", "1") != "1":
+                    continue
+                periods += series.iter("Period")
+            for period in periods:
                 res = RESOLUTION[period.findtext("resolution", "")]
                 start = datetime.fromisoformat(period.findtext("timeInterval/start", "").replace("Z", "+00:00"))
                 end = datetime.fromisoformat(period.findtext("timeInterval/end", "").replace("Z", "+00:00"))
@@ -90,8 +98,13 @@ class Entsoe:
             raise PriceError(f"entsoe: unexpected format: {e!r}") from None
         if not found:
             raise PriceError("entsoe: no prices in the answer")
-        finest = min(found)  # several resolutions published: use the finest, never mix
-        return sorted(found[finest].values())
+        out: list[
+            Slot
+        ] = []  # several resolutions published: the finest for each hour, and the others only where it ends
+        for res in sorted(found):
+            finer = sorted(out)
+            out += [s for t, s in found[res].items() if not any(f.start < s.end and t < f.end for f in finer)]
+        return sorted(out)
 
     async def fetch(self, now: datetime) -> list[Slot]:
         try:

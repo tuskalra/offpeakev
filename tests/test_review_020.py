@@ -1,23 +1,32 @@
 """Faults a review of version 0.2.0 found. Each test was seen to fail before the fix."""
 
 import asyncio
+import json
 import logging
+import tomllib
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
+from importlib import resources
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
 
-from offpeakev import cli, http
+from offpeakev import cli, ha_app, http
 from offpeakev.calendar import Trip, parse_ics
 from offpeakev.chargers.base import ChargerError
 from offpeakev.chargers.homeassistant import HomeAssistantCharger
 from offpeakev.clock import FakeClock
 from offpeakev.config import CalendarCfg, ConfigError, from_dict
 from offpeakev.ha_app import AUTOMATION, make_automation
-from offpeakev.model import Status
+from offpeakev.model import Goal, Slot, Status
+from offpeakev.prices.base import PriceError, adjust
+from offpeakev.prices.entsoe import Entsoe
+from offpeakev.prices.static import StaticPrices
+from offpeakev.scheduler import plan
+from offpeakev.state import State, StateStore
 
-from .conftest import TZ, at
+from .conftest import TZ, at, hourly
 from .test_controller import Rig
 from .test_edge_cases import HA, trip
 
@@ -275,3 +284,109 @@ def test_a_removed_old_charger_does_not_stop_the_app(caplog):
             asyncio.run(make_automation(HomeAssistant(), auto("switch", "switch.new"), "timer.t", 0)) == "automation.w"
         )
     assert len(posts) == 2 and "switch.old" in caplog.text
+
+
+# ---- the second half of that review: settings, prices, docs -------------------------------------------------------------
+def test_the_app_waits_for_an_entity_that_comes_back_late(tmp_path, monkeypatch):
+    tries = []
+
+    async def prepare(*_):
+        tries.append(1)
+        if len(tries) < 3:
+            raise ha_app.NotThere("charger_status: Home Assistant does not know sensor.x")
+
+    monkeypatch.setattr(ha_app, "prepare", prepare)
+    assert asyncio.run(ha_app.serve({}, tmp_path, NS(), wait=0)) == 0 and len(tries) == 3
+
+
+def test_a_euro_price_is_never_called_something_else():
+    example = resources.files("offpeakev").joinpath("example_config.toml").read_text(encoding="utf-8")
+    german = example.replace('"elprisetjustnu" ', '"awattar" ').replace('zone = "SE3"', 'zone = "DE"')
+    assert from_dict(tomllib.loads(german)).prices.currency == "EUR"
+    assert from_dict(tomllib.loads(example)).prices.currency == "SEK"
+    wrong = {"provider": "awattar", "zone": "DE", "currency": "SEK"}
+    with pytest.raises(ConfigError, match="EUR"):
+        from_dict({"prices": wrong})
+    assert from_dict({"prices": {**wrong, "multiplier": 11.2}}).prices.currency == "SEK"
+
+
+@pytest.mark.parametrize("minutes", [0, -60, 45])
+def test_impossible_price_periods_are_refused(minutes):
+    with pytest.raises(ConfigError, match="minutes"):
+        from_dict({"prices": {"provider": "static", "synthetic": True, "minutes": minutes}})
+
+
+@pytest.mark.parametrize(
+    "row", [{"minutes": 0, "price": 1}, {"minutes": -5, "price": 1}, {"price": float("nan")}, None]
+)
+def test_a_price_file_with_impossible_rows_is_refused(tmp_path, row):
+    file = tmp_path / "p.json"
+    start = {"start": "2026-12-19T18:00:00+01:00"}
+    file.write_text(json.dumps([start | row] if row else []))
+    with pytest.raises(PriceError):
+        asyncio.run(StaticPrices(str(file)).fetch(at(2026, 12, 19, 18)))
+
+
+def series(res, day, price, extra=""):
+    points = f"<Point><position>1</position><price.amount>{price}</price.amount></Point>"
+    when = f"<start>2026-12-{day}T00:00Z</start><end>2026-12-{day + 1}T00:00Z</end>"
+    period = f"<Period><timeInterval>{when}</timeInterval><resolution>{res}</resolution>{points}</Period>"
+    return f"<TimeSeries>{extra}{period}</TimeSeries>"
+
+
+def test_entsoe_keeps_tomorrow_when_the_resolution_changes():
+    body = series("PT15M", 19, 100) + series("PT60M", 19, 200) + series("PT60M", 20, 300)
+    slots = Entsoe.parse(f"<M>{body}</M>".encode())
+    assert len(slots) == 96 + 24 and {s.price for s in slots} == {0.1, 0.3}
+
+
+def test_entsoe_reads_only_the_day_ahead_auction():
+    tag = "classificationSequence_AttributeInstanceComponent.position"
+    body = series("PT15M", 19, 900, f"<{tag}>2</{tag}>") + series("PT60M", 19, 100, f"<{tag}>1</{tag}>")
+    assert {s.price for s in Entsoe.parse(f"<M>{body}</M>".encode())} == {0.1}
+
+
+def test_energy_bought_for_a_trip_is_not_reported_as_skipped():
+    now = at(2026, 12, 19, 18)
+    daily = Goal("a", at(2026, 12, 20, 7), 25, "daily", "schedule", hard=False)
+    holiday = Goal("b", at(2026, 12, 20, 7), 40, "trip", "trip", hard=True)
+    p = plan(now, hourly(now, [2] * 13), [(daily, 25), (holiday, 40)], 7, 1.5)
+    assert sum(a.kwh for a in p.allocations) == pytest.approx(40) and not p.skipped
+    assert "SKIPPED_PRICE_CAP" not in {w.code for w in p.warnings}
+
+
+def test_memory_saved_by_a_newer_version_is_kept(tmp_path):
+    store = StateStore(tmp_path)
+    store.save(State(pause_owed=True))
+    raw = json.loads(store.path.read_text())
+    store.path.write_text(json.dumps({**raw, "from_the_future": 1}))
+    assert store.load().pause_owed and not store.recovered_from_corrupt
+
+
+def test_a_warning_does_not_make_the_container_unhealthy(tmp_path, capsys):
+    conf = tmp_path / "c.toml"
+    conf.write_text(f"state_dir = '{tmp_path}'")
+    data = {"updated": datetime.now().astimezone().isoformat(), "warnings": [{"severity": "critical"}]}
+    StateStore(tmp_path).write_status(data)
+    assert cli.main(["status", "-c", str(conf), "--check"]) == 1
+    assert cli.main(["status", "-c", str(conf), "--check", "--alive"]) == 0
+    assert cli.main(["boost", "-c", str(conf), "--hours", "0.01"]) == 0
+    assert StateStore(tmp_path).read_override()["boost_until"] > datetime.now().astimezone() + timedelta(seconds=30)
+
+
+def test_a_proxy_elsewhere_needs_an_open_door():
+    with pytest.raises(ConfigError, match="host"):
+        from_dict({"dashboard": {"only_from": "192.168.1.10"}})
+    assert from_dict({"dashboard": {"only_from": "192.168.1.10", "host": "0.0.0.0"}})
+
+
+def test_estimated_prices_stay_estimated():
+    s = Slot(at(2026, 12, 19, 18), 60, 1.0, estimated=True)
+    assert adjust([s], 2, 0)[0].estimated
+
+
+def test_the_watchdog_in_the_docs_is_the_one_the_app_makes():
+    text = (Path(__file__).parent.parent / "docs" / "CHARGERS.md").read_text(encoding="utf-8")
+    yaml = text.split("alias: offpeakev watchdog")[1].split("```")[0]
+    assert f"timedelta(hours={ha_app.WATCH_HOURS})" in yaml and yaml.count("state: idle") == 2
+    assert yaml.count("disconnected") == 2 and "notification_id: offpeakev_watchdog" in yaml

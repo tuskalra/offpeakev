@@ -68,4 +68,6 @@ class StaticPrices:
             raise PriceError(f"cannot read static price file {self.file}: {e}") from None
         if any(s.start.tzinfo is None for s in slots):
             raise PriceError("static price file needs timestamps with a UTC offset")
+        if not slots or any(not 0 < s.minutes <= 1440 or not math.isfinite(s.price) for s in slots):
+            raise PriceError("static price file: every price must be a number and last between 1 minute and a day")
         return sorted(slots)

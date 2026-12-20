@@ -13,14 +13,14 @@ In your clone:
 ```bash
 mkdir -p data
 printf "PUID=$(id -u)\nPGID=$(id -g)\n" > .env                      # your own user, so it can write in data/
-docker compose run --rm offpeakev init -c /data/config.toml   # a simulated setup that is safe to run
+docker compose run --rm offpeakev init                        # a simulated setup that is safe to run
 docker compose up -d
 docker compose logs -f
 ```
 Your settings and its memory are in `data/`. Tokens go in `.env`, such as `HA_TOKEN=...`. To see the dashboard, add
 `host = "0.0.0.0"` under `[dashboard]` in `data/config.toml`, then `docker compose restart`. After a change in `.env`, run `docker compose up -d`
 instead. Inside a container names ending in `.local` usually do not work: write the IP address of Home Assistant in `url`. After `git pull`, update with
-`docker compose up -d --build`.
+`docker compose up -d --build`. The other commands work inside it: `docker compose exec offpeakev plan`.
 
 ## The dashboard
 ```toml
@@ -67,7 +67,7 @@ A program cannot tell you that it has died, so something else must. `offpeakev-w
 minutes old, or if there is none at all. If the whole computer may die, let another machine do the watching: the watchdog in Home Assistant can
 send you a message too, add a notify action to it.
 
-`status --check` exits with 2 when stale and 1 when there is a critical warning, for any other monitor.
+`status --check` exits with 2 when stale and 1 when there is a critical warning, for any other monitor. With `--alive` only stale counts.
 
 ## Files
 `status.json` in the state directory holds the plan, goals and warnings, for your own dashboards. `history.json` is for the

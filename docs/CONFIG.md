@@ -114,4 +114,4 @@ Without this, warnings are only in the log and in `status.json`, where nobody lo
 | `host` | `127.0.0.1` | This computer only. `0.0.0.0` lets everyone on your home network look |
 | `port` | `8321` | |
 | `allowed_names` | none | Other names you reach it by, such as `["pi.home"]`. Addresses and this computer's own name always work |
-| `only_from` | none | For a proxy that checks who is looking: answer this one address only, whatever name was used |
+| `only_from` | none | For a proxy that checks who is looking: answer this one address only, whatever name was used. If the proxy runs elsewhere, also set `host = "0.0.0.0"` |
